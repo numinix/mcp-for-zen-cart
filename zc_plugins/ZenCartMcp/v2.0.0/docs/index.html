@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MCP for Zen Cart documentation</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, sans-serif; line-height: 1.55; max-width: 920px; margin: 2rem auto; padding: 0 1rem; color: #17202a; }
+    h1, h2 { line-height: 1.2; }
+    code, pre { background: #f4f6f8; border-radius: 4px; }
+    code { padding: .1rem .25rem; }
+    pre { padding: .8rem; overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #d5dce4; padding: .45rem; text-align: left; }
+    .warning { border-left: 4px solid #c0392b; background: #fff5f4; padding: .7rem 1rem; }
+    .note { border-left: 4px solid #2471a3; background: #f4f9fd; padding: .7rem 1rem; }
+  </style>
+</head>
+<body>
+<h1>MCP for Zen Cart</h1>
+<p>MCP for Zen Cart is a store-hosted Model Context Protocol endpoint. It lets approved AI clients read and, when authorized, change orders, customers, products, coupons, customer-service requests, topics, and related store data through scoped bearer tokens.</p>
+
+<h2>Requirements</h2>
+<ul>
+  <li>Zen Cart 2.1.0 or newer, installed with encapsulated plugin support. Zen Cart 2.0.1 is supported as a legacy exception.</li>
+  <li>PHP 8.1 or newer for endpoint requests.</li>
+  <li>HTTPS in production. Treat bearer tokens like passwords.</li>
+</ul>
+
+<h2>Install</h2>
+<ol>
+  <li>Copy the <code>ZenCartMcp</code> directory from the package's <code>zc_plugins</code> directory into the store's <code>zc_plugins</code> directory, so the store has <code>zc_plugins/ZenCartMcp/v2.0.0</code>.</li>
+  <li>Open <strong>Admin → Tools → Plugin Manager</strong> and install <strong>MCP for Zen Cart</strong>.</li>
+  <li>The installer copies <code>zen_cart_mcp.php</code> and the backwards-compatible <code>numinix_mcp.php</code> shim into the catalog root, plus the core-status API used by extensions. If copying fails because of permissions, copy those files from the plugin's <code>catalog</code> directory manually.</li>
+  <li>Open <strong>Admin → Tools → MCP for Zen Cart Settings</strong> and mint a token.</li>
+</ol>
+
+<h2>Upgrade or migrate from Numinix MCP 1.x</h2>
+<div class="note">
+<p>Do not uninstall Numinix MCP before installing this release. Install MCP for Zen Cart while the old plugin row is still present. The installer detects Numinix MCP 1.x, copies its configuration and <code>numinix_mcp_*</code> data into <code>zen_cart_mcp_*</code>, and disables the old plugin so both observers do not run.</p>
+</div>
+<ol>
+  <li>Back up the database first.</li>
+  <li>Upload the new plugin tree and install <strong>MCP for Zen Cart</strong> in Plugin Manager.</li>
+  <li>Verify <code>zen_cart_mcp.php</code> and <code>numinix_mcp.php</code> both answer. Existing bearer tokens, including tokens with the old prefix, continue to work.</li>
+  <li>Compare <code>tools/list</code> before and after with the store's own token kind. No extension tool may disappear.</li>
+  <li>Only after verification, remove the old <code>zc_plugins/NuminixMcp</code> files. The installer intentionally does not drop legacy tables; they are the rollback copy.</li>
+</ol>
+<p>Zen Cart 2.0.1 note: released Numinix MCP v1.0.18 cannot install on a pristine stock 2.0.1 core because that core's installer API predates it. The support matrix therefore verifies MCP for Zen Cart as a fresh install on 2.0.1 and verifies migration on 2.1.0 and newer. A 2.0.1 store that already runs Numinix MCP through a backported installer follows the same migration steps above.</p>
+
+<h2>Token scopes</h2>
+<table>
+  <tr><th>Scope</th><th>Use</th></tr>
+  <tr><td><code>chatbot</code></td><td>Least privilege. Only explicitly shopper-safe tools are exposed by default.</td></tr>
+  <tr><td><code>readonly</code></td><td>Read-only staff tools.</td></tr>
+  <tr><td><code>operator</code></td><td>Normal customer-service reads and mutations.</td></tr>
+  <tr><td><code>admin</code></td><td>Privileged mutations and forced operations.</td></tr>
+</table>
+<p>Mutating tools honor the store dry-run setting. Sensitive operations also require a payload-bound confirmation token.</p>
+
+<h2>Endpoints and discovery</h2>
+<ul>
+  <li>Current endpoint: <code>/zen_cart_mcp.php</code></li>
+  <li>Legacy endpoint: <code>/numinix_mcp.php</code></li>
+  <li>Optional public discovery: <code>/.well-known/mcp.json</code></li>
+</ul>
+<p>Stores behind HTTP basic auth should send the MCP token in <code>X-MCP-Authorization</code>, because basic auth consumes the normal <code>Authorization</code> header. The endpoint also accepts a normal bearer header when available.</p>
+
+<h2>Admin pages</h2>
+<ul>
+  <li>Settings and token minting</li>
+  <li>Audit log</li>
+  <li>Updates</li>
+  <li>Customer-service requests</li>
+  <li>Topics</li>
+  <li>Chatbot improvements</li>
+</ul>
+
+<h2>Chatbot improvement queues</h2>
+<p>The improvement-draft and analysis-job tools remain in the core because they are store-neutral infrastructure: they do not call or depend on one chatbot vendor. A chatbot, cron worker, or support automation may claim jobs and propose drafts; people still review every draft in admin before anything is applied.</p>
+
+<h2>Developer extensions</h2>
+<p>Store-specific tools belong in extension plugins, never in edits to this core plugin. The packaged developer guide is <a href="extensions.md">extensions.md</a>, and a complete installable example is in <code>docs/example-extension/</code>.</p>
+
+<h2>Uninstall and data retention</h2>
+<ol>
+  <li>Open <strong>Admin → Tools → Plugin Manager</strong> and uninstall <strong>MCP for Zen Cart</strong>.</li>
+  <li>Plugin Manager removes the plugin registration and admin pages. MCP tables, tokens, settings, audit history, topics, requests, and uploaded root endpoint files are intentionally retained so an accidental uninstall does not erase operational history.</li>
+  <li>If you are permanently removing the plugin, take a database backup and verify that neither MCP for Zen Cart nor a legacy Numinix MCP install is still in use. Then remove <code>zc_plugins/ZenCartMcp/</code>, <code>zen_cart_mcp.php</code>, <code>numinix_mcp.php</code>, <code>includes/extra_configures/zen_cart_mcp_status.php</code>, and any MCP entry in <code>.well-known/mcp.json</code>.</li>
+  <li>If rollback is no longer needed, remove the <code>ZEN_CART_MCP_%</code> configuration rows and <code>zen_cart_mcp_*</code> tables. Do not drop them while tokens or extensions may still depend on them. Legacy <code>numinix_mcp_*</code> tables are separate rollback data and need the same backup-and-verification care.</li>
+</ol>
+
+<h2>Support and source</h2>
+<p>Source and issue tracker: <a href="https://github.com/numinix/mcp-for-zen-cart">github.com/numinix/mcp-for-zen-cart</a>. Community support is provided through the Zen Cart support forum thread linked from the Plugins Library listing.</p>
+<p>Zen Cart is a trademark of Zen Ventures, LLC. MCP for Zen Cart is an independent plugin by Numinix and is not endorsed by Zen Ventures.</p>
+
+<h2>License</h2>
+<p>MCP for Zen Cart is free software distributed under the GNU General Public License version 2 (GPLv2). See the packaged <a href="../license.txt">license text</a>.</p>
+</body>
+</html>

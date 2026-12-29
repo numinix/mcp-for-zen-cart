@@ -1,0 +1,276 @@
+"""zctest browser test (local): MCP for Zen Cart as a store owner and an AI client use it.
+
+Mints and revokes tokens and changes the settings in admin, and calls the
+endpoint with every kind of token. Runs after mcp_store_setup.php.
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import sys
+
+import requests
+from playwright.sync_api import sync_playwright
+
+ADMIN = os.environ["ZCTEST_ADMIN_URL"].rstrip("/") + "/"
+BASE = os.environ["ZCTEST_BASE_URL"].rstrip("/") + "/"
+ENDPOINT = BASE + "zen_cart_mcp.php"
+LEGACY_ENDPOINT = BASE + "numinix_mcp.php"
+LEGACY_TOKEN = "numinix_mcp_" + "A" * 26
+BASIC = (os.environ["ZCTEST_BASIC_USER"], os.environ.get("ZCTEST_BASIC_PASSWORD", "")) if os.environ.get("ZCTEST_BASIC_USER") else None
+failures = 0
+
+
+def check(ok: bool, label: str, detail: object = "") -> None:
+    global failures
+    print(("PASS: " if ok else "FAIL: ") + label + (f" -- {ascii(detail)[:500]}" if detail != "" and not ok else ""))
+    if not ok:
+        failures += 1
+
+
+def post(token: str | None, body: str, endpoint: str = ENDPOINT) -> requests.Response:
+    # Basic auth, where a store has it, needs the Authorization header itself.
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-MCP-Authorization"] = "Bearer " + token
+    return requests.post(endpoint, data=body, headers=headers, auth=BASIC, timeout=60, verify=False)
+
+
+def rpc(token: str | None, method: str, params: dict | None = None, endpoint: str = ENDPOINT) -> dict:
+    answer = post(token, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}), endpoint)
+    try:
+        return answer.json() | {"http": answer.status_code}
+    except ValueError:
+        return {"http": answer.status_code, "not_json": answer.text[:400]}
+
+
+def call(token: str | None, name: str, arguments: dict | None = None, endpoint: str = ENDPOINT) -> dict:
+    return rpc(token, "tools/call", {"name": name, "arguments": arguments or {}}, endpoint)
+
+
+def result(answer: dict) -> dict:
+    return answer.get("result", {}).get("structuredContent", {})
+
+
+def names(answer: dict) -> dict[str, dict]:
+    return {tool["name"]: tool for tool in answer.get("result", {}).get("tools", [])}
+
+
+def refused(answer: dict) -> bool:
+    return "error" in answer or answer.get("result", {}).get("isError") is True
+
+
+requests.packages.urllib3.disable_warnings()
+
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    options: dict = {"viewport": {"width": 1360, "height": 1000}, "ignore_https_errors": True}
+    if BASIC:
+        options["http_credentials"] = {"username": BASIC[0], "password": BASIC[1]}
+    page = browser.new_context(**options).new_page()
+    page.set_default_timeout(60000)
+    page.goto(ADMIN + "index.php?cmd=login")
+    page.fill('input[name^="admin_name"]', os.environ["ZCTEST_ADMIN_USER"])
+    page.fill('input[name="admin_pass"]', os.environ["ZCTEST_ADMIN_PASSWORD"])
+    page.press('input[name="admin_pass"]', "Enter")
+    page.wait_for_load_state("load")
+
+    # Install the packaged example extension through Plugin Manager, as the
+    # developer guide instructs. Zen Cart itself does not enforce its
+    # requiresPlugins entry; the extension's runtime core-status guard does.
+    page.goto(ADMIN + "index.php?cmd=plugin_manager&page=1&colKey=ExampleMcpExtension&action=install")
+    page.wait_for_load_state("load")
+    page.locator('form[name="plugininstall"] button[type="submit"]').click()
+    page.wait_for_load_state("load")
+
+    settings_url = ADMIN + "index.php?cmd=zen_cart_mcp_settings"
+
+    def submit(action: str, fields: dict[str, str]) -> None:
+        page.goto(settings_url)
+        form = page.locator(f'form:has(input[name="zen_cart_mcp_action"][value="{action}"])').first
+        for name, value in fields.items():
+            field = form.locator(f'[name="{name}"]')
+            field.select_option(value) if field.evaluate("e => e.tagName") == "SELECT" else field.fill(value)
+        form.locator('button[type="submit"]').click()
+        page.wait_for_load_state("load")
+
+    tokens: dict[str, str] = {}
+    for scope in ("chatbot", "readonly", "operator", "admin"):
+        submit("mint_token", {"scope": scope, "label": "zctest " + scope})
+        text = page.locator("body").inner_text()
+        found = re.search(r"zen_cart_mcp_[A-Z2-7]{26}", text)
+        tokens[scope] = found.group(0) if found else ""
+        check(bool(found) and ENDPOINT in text.replace("\\/", "/"), f"admin mints a {scope} token and shows the client setup")
+    page.goto(settings_url)
+    check(not any(t in page.content() for t in tokens.values() if t), "tokens are shown only once")
+    check(all(f"zctest {scope}" in page.content() for scope in tokens), "every token is listed")
+
+    # The copy-paste client snippets are part of the release surface. Each
+    # client uses a different remote-transport dialect, so parse the rendered
+    # blocks instead of merely checking that the endpoint URL appears.
+    submit("mint_token", {"scope": "operator", "label": "zctest snippets"})
+    snippet_html = page.content()
+    snippet_blocks = [html.unescape(re.sub(r"<[^>]+>", "", block)).strip() for block in re.findall(r"<pre[^>]*>(.*?)</pre>", snippet_html, re.S)]
+    check(len(snippet_blocks) >= 6, "settings shows token and client setup snippets", len(snippet_blocks))
+
+    def snippet_json(index: int) -> dict:
+        try:
+            return json.loads(snippet_blocks[index])
+        except (IndexError, json.JSONDecodeError):
+            return {}
+
+    def only_server(config: dict) -> dict:
+        servers = config.get("mcpServers", {})
+        return next(iter(servers.values()), {}) if isinstance(servers, dict) and servers else {}
+
+    cursor_entry = only_server(snippet_json(1))
+    claude_entry = only_server(snippet_json(2))
+    cline_entry = only_server(snippet_json(3))
+    continue_text = snippet_blocks[4] if len(snippet_blocks) > 4 else ""
+    check(cursor_entry.get("url") == ENDPOINT and "type" not in cursor_entry and "X-MCP-Authorization" in cursor_entry.get("headers", {}), "Cursor snippet uses its bare-url remote format", cursor_entry)
+    check(claude_entry.get("type") == "http" and claude_entry.get("url") == ENDPOINT and "Authorization" in claude_entry.get("headers", {}), "Claude snippet uses type http inside mcpServers", claude_entry)
+    check(cline_entry.get("type") == "streamableHttp" and cline_entry.get("url") == ENDPOINT and cline_entry.get("disabled") is False and cline_entry.get("autoApprove") == [], "Cline snippet uses streamableHttp", cline_entry)
+    check("type: streamable-http" in continue_text and "requestOptions:" in continue_text and "X-MCP-Authorization:" in continue_text and ENDPOINT in continue_text, "Continue snippet uses streamable-http YAML", continue_text)
+
+    # Make the endpoint checks deterministic. In a cross-key migration run the
+    # seed deliberately sets public discovery on to prove the old setting moves;
+    # migration_verify checks that evidence before this broader flow starts.
+    submit("save_settings", {"enabled": "true", "public_enabled": "false", "dry_run": "false"})
+
+    # The endpoint itself.
+    answer = requests.get(ENDPOINT, auth=BASIC, timeout=60, verify=False)
+    check(answer.status_code == 405, "GET is refused", answer.status_code)
+    answer = post(tokens["operator"], "not json")
+    check(answer.status_code == 400, "a body that is not JSON is refused", answer.text)
+    for label, token in (("no token", None), ("an unknown token", "zen_cart_mcp_" + "Z" * 26)):
+        check(rpc(token, "tools/list")["http"] == 401, f"{label} is refused")
+    answer = rpc(tokens["operator"], "initialize")
+    check(answer.get("result", {}).get("serverInfo", {}).get("name") == "zen-cart-mcp", "initialize names the server", answer)
+    legacy_answer = rpc(tokens["operator"], "initialize", endpoint=LEGACY_ENDPOINT)
+    check(legacy_answer.get("result", {}).get("serverInfo", {}).get("name") == "zen-cart-mcp", "the legacy endpoint shim reaches the renamed server", legacy_answer)
+    check(rpc(LEGACY_TOKEN, "tools/list", endpoint=LEGACY_ENDPOINT)["http"] == 200, "a migrated Numinix MCP token still verifies", rpc(LEGACY_TOKEN, "tools/list", endpoint=LEGACY_ENDPOINT))
+    check(rpc(LEGACY_TOKEN, "tools/list")["http"] == 200, "a migrated Numinix MCP token verifies on the new endpoint")
+
+    # What each kind of token sees.
+    listed = {scope: names(rpc(token, "tools/list")) for scope, token in tokens.items()}
+    check({"order.get", "order.status.set", "zctest.staff", "zctest.points", "zctest.legacy_override", "zctest.dropin", "example.store_time", "example.order_note.add", "example.shopper_points"} <= set(listed["operator"]), "operator: store and built-in tools are listed", sorted(listed["operator"]))
+    check(not any(tool["mutates"] for tool in listed["readonly"].values()) and "order.get" in listed["readonly"], "readonly: only tools that change nothing are listed")
+    check("zctest.points" in listed["chatbot"] and "example.shopper_points" in listed["chatbot"] and "store.ping" in listed["chatbot"], "chatbot: tools marked for shoppers are listed", sorted(listed["chatbot"]))
+    hidden = {"zctest.staff", "order.get", "order.search", "customer.get", "customer.search", "order.status.set", "order.cancel.request"} & set(listed["chatbot"])
+    check(not hidden, "chatbot: staff, order and customer tools are not listed", sorted(hidden))
+    check(listed["operator"]["zctest.points"].get("shopper", {}).get("identity") == {"customers_id": "customers_id"} and "shopper" not in listed["operator"]["zctest.staff"], "only the shopper tool carries shopper options")
+
+    # Tools with real answers.
+    order = result(call(tokens["operator"], "order.get", {"orders_id": 700001}))
+    check(str(order.get("order", {}).get("customers_id")) == "700001" and [p["products_name"] for p in order.get("products", [])] == ["zctest product one"] and len(order.get("totals", [])) == 7, "operator: order.get returns the order", order)
+    check(order.get("edit_orders_available") is True, "operator: order.get discovers an extension-registered Edit Orders entry point in the renamed admin directory", order)
+    check(result(call(tokens["operator"], "order.get", {"orders_id": 799999})).get("error") == "order_not_found", "operator: an unknown order is not found")
+    found_orders = result(call(tokens["operator"], "order.search", {"email": "zctest-mcp-two@example.com"})).get("orders", [])
+    check([str(o["orders_id"]) for o in found_orders] == ["700002"], "operator: order.search finds one customer's order", found_orders)
+    check(result(call(tokens["chatbot"], "zctest.points", {"customers_id": 700001})) == {"points_for": 700001}, "chatbot: the shopper tool answers")
+    check(result(call(tokens["operator"], "zctest.legacy_override")) == {"legacy_override": True}, "operator: a legacy observer override registers its custom tool")
+    check(result(call(tokens["operator"], "zctest.dropin")) == {"dropin": True}, "operator: the extra_configures drop-in tool answers")
+    check(result(call(tokens["operator"], "example.store_time")).get("ok") is True, "example extension: the read-only tool answers")
+    check(result(call(tokens["chatbot"], "example.shopper_points", {"customers_id": 700001})).get("customers_id") == 700001, "example extension: the shopper tool answers a chatbot token")
+    enriched_product = result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {})
+    check(enriched_product.get("example_inventory_note") == "Example enrichment for product 1", "example extension: product enrichment adds a field", enriched_product)
+    check(enriched_product.get("products_name") != "example core-key overwrite attempt", "example extension: product enrichment cannot overwrite a core key", enriched_product)
+    for name in ("zctest.staff", "order.get", "customer.get", "order.status.set"):
+        answer = call(tokens["chatbot"], name, {"orders_id": 700001, "customers_id": 700001, "orders_status": 2})
+        check(answer.get("error", {}).get("message") == "tool_not_found", f"chatbot: {name} is refused", answer)
+
+    # Changing an order.
+    def history() -> list[dict]:
+        return result(call(tokens["operator"], "order.get", {"orders_id": 700001})).get("status_history", [])
+
+    check(refused(call(tokens["readonly"], "order.comment.add", {"orders_id": 700001, "comment": "zctest readonly"})), "readonly: a change is refused")
+    call(tokens["operator"], "order.comment.add", {"orders_id": 700001, "comment": "zctest preview", "dry_run": True})
+    check(len(history()) == 1, "a refused change and a dry run change nothing", history())
+    call(tokens["operator"], "order.comment.add", {"orders_id": 700001, "comment": "zctest staff note"})
+    added = [h for h in history() if h["comments"] == "zctest staff note"]
+    check(len(added) == 1 and str(added[0]["customer_notified"]) == "-1", "operator: a comment is added, hidden from the customer", added)
+
+    # NX-6411 regressions: positive-stored discount rows subtract while fees add,
+    # and a preview confirm token binds exactly to the same pricing final state.
+    recalculated = result(call(tokens["admin"], "order.totals.recalculate", {"orders_id": 700001})).get("totals", [])
+    total_rows = [row for row in recalculated if row.get("class") == "ot_total"]
+    check(len(total_rows) == 1 and abs(float(total_rows[0]["value"]) - 10.0) < 0.001, "recalculate subtracts coupon rows and adds fee rows", recalculated)
+    preview_args = {"products_id": 1, "price": 10, "special_price": 1}
+    preview = result(call(tokens["admin"], "product.preview", preview_args))
+    confirm_token = preview.get("confirm_token")
+    check(bool(confirm_token), "product.preview mints a token for a large price change", preview)
+    wrong = call(tokens["admin"], "product.pricing.update", preview_args | {"special_price": 2, "confirm_token": confirm_token})
+    check(refused(wrong) or result(wrong).get("error"), "a pricing token for a different final state is refused", wrong)
+    updated = result(call(tokens["admin"], "product.pricing.update", preview_args | {"confirm_token": confirm_token}))
+    check(updated.get("ok") is True, "the matching pricing confirmation token is accepted", updated)
+
+    # The packaged example mutation demonstrates dry-run, payload-bound
+    # confirmation, and exactly one real change after confirmation.
+    example_args = {"orders_id": 700002, "comment": "zctest example extension note"}
+    before_example = len(result(call(tokens["operator"], "order.get", {"orders_id": 700002})).get("status_history", []))
+    dry = result(call(tokens["operator"], "example.order_note.add", example_args | {"dry_run": True}))
+    example_token = dry.get("confirm_token")
+    check(dry.get("dry_run") is True and bool(example_token), "example extension: the mutation dry run mints a confirmation token", dry)
+    after_dry = len(result(call(tokens["operator"], "order.get", {"orders_id": 700002})).get("status_history", []))
+    check(after_dry == before_example, "example extension: the mutation dry run changes nothing")
+    unconfirmed = call(tokens["operator"], "example.order_note.add", example_args)
+    check(refused(unconfirmed), "example extension: an unconfirmed mutation is refused", unconfirmed)
+    confirmed = result(call(tokens["operator"], "example.order_note.add", example_args | {"confirm_token": example_token}))
+    check(confirmed.get("ok") is True, "example extension: the confirmed mutation runs", confirmed)
+    example_history = result(call(tokens["operator"], "order.get", {"orders_id": 700002})).get("status_history", [])
+    example_notes = [h for h in example_history if h.get("comments") == "zctest example extension note"]
+    check(len(example_notes) == 1 and str(example_notes[0]["customer_notified"]) == "-1", "example extension: exactly one private note was added", example_history)
+
+    # Every tool must answer, the ones that change something as a dry run. It
+    # may refuse the arguments, but must not stop with a PHP or database error.
+    values = {"orders_id": 700001, "customers_id": 700001, "products_id": 1, "product_id": 1, "categories_id": 1, "category_id": 1,
+              "email": "zctest-mcp-one@example.com", "customer_email": "zctest-mcp-one@example.com", "query": "zctest", "limit": 5,
+              "code": "zctest", "coupon_code": "zctest", "topic_id": "order-cancel", "id": "order-cancel", "language_id": 1,
+              "price": 10, "action": "order.line.remove", "payload": {"orders_id": 700001}}
+    for name, tool in sorted(listed["admin"].items()):
+        if tool["mutates"]:
+            continue
+        properties = tool["inputSchema"].get("properties") or {}
+        arguments = {key: values[key] for key in properties if key in values}
+        answer = call(tokens["admin"], name, arguments)
+        check("result" in answer, f"{name} answers", answer)
+    for name, tool in sorted(listed["admin"].items()):
+        if tool["mutates"]:
+            properties = tool["inputSchema"].get("properties") or {}
+            arguments = {key: values.get(key, {"integer": 1, "number": 1, "boolean": True, "object": {}, "array": []}.get(spec.get("type"), "zctest")) for key, spec in properties.items()}
+            answer = call(tokens["admin"], name, arguments | {"dry_run": True})
+            check("result" in answer, f"{name} answers a dry run", answer)
+
+    # Settings and discovery.
+    save = {"enabled": "true", "public_enabled": "false", "dry_run": "false"}
+    submit("save_settings", save | {"public_enabled": "true"})
+    check(list(names(rpc(None, "tools/list"))) == ["store.ping"], "public: only store.ping is offered without a token")
+    check(refused(call(None, "order.get", {"orders_id": 700001})), "public: an order is refused")
+    answer = requests.get(BASE + ".well-known/mcp.json", auth=BASIC, timeout=60, verify=False)
+    check(answer.status_code == 200 and ENDPOINT in answer.text.replace("\\/", "/"), "public: the discovery file names the endpoint", (answer.status_code, answer.text[:300]))
+    submit("save_settings", save | {"dry_run": "true"})
+    check(rpc(None, "tools/list")["http"] == 401, "public off: a token is needed again")
+    answer = requests.get(BASE + ".well-known/mcp.json", auth=BASIC, timeout=60, verify=False)
+    check(answer.status_code == 404, "public off: the discovery file is gone", answer.status_code)
+    before = len(history())
+    call(tokens["operator"], "order.comment.add", {"orders_id": 700001, "comment": "zctest store dry run"})
+    check(len(history()) == before, "the store's dry-run setting stops changes")
+    submit("save_settings", save | {"enabled": "false"})
+    check(rpc(tokens["operator"], "tools/list")["http"] == 503, "switched off: the endpoint refuses every call")
+    submit("save_settings", save)
+    check(rpc(tokens["operator"], "tools/list")["http"] == 200, "switched on: the endpoint answers again")
+
+    page.goto(settings_url)
+    page.locator("tr", has_text="zctest operator").locator('button[type="submit"]').click()
+    page.wait_for_load_state("load")
+    check(rpc(tokens["operator"], "tools/list")["http"] == 401, "a revoked token is refused")
+    check(rpc(tokens["admin"], "tools/list")["http"] == 200, "the other tokens still work")
+    page.goto(ADMIN + "index.php?cmd=zen_cart_mcp_audit")
+    check("order.comment.add" in page.locator("body").inner_text(), "the audit page shows the calls")
+    page.screenshot(path=os.path.join(os.environ["ZCTEST_ARTIFACT_DIR"], "mcp-audit.png"))
+    browser.close()
+
+print(f"\n{'OK' if failures == 0 else 'FAILED'}: {failures} failure(s)")
+sys.exit(1 if failures else 0)
