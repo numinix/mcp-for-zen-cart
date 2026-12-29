@@ -23,7 +23,7 @@ The plugin key and folder are `ZenCartMcp`. v2.0.0 is the migration release from
 3. The installer copies `zen_cart_mcp.php`, the legacy `numinix_mcp.php` shim, and `includes/extra_configures/zen_cart_mcp_status.php` into the store. If file permissions prevent that, copy them from the plugin's `catalog/` tree manually.
 4. Open **Admin → Tools → MCP for Zen Cart Settings** and mint a token.
 
-The endpoint requires PHP 8.1 or newer. Use HTTPS in production.
+A supported install requires PHP 8.2 or newer. The endpoint hard-refuses PHP older than 8.1, but PHP 8.1 is outside the tested support matrix. Use HTTPS in production.
 
 ## Migrate from Numinix MCP 1.x
 
