@@ -2,7 +2,7 @@
 schema: 1
 plugin:
   key: ZenCartMcp
-  version: v2.0.0
+  version: v2.0.1
   package_root: zc_plugins
 package:
   include:
@@ -37,28 +37,26 @@ compatibility:
   legacy_exceptions: ['2.0.1']
 lifecycle:
   installer_required: true
-  # v2.0.0 replaces the separately keyed NuminixMcp 1.x plugin. The testbed
+  # The v2.x line replaces the separately keyed NuminixMcp 1.x plugin. The testbed
   # models this as a cross-key migration: install v1.0.18, seed real legacy
   # state, install ZenCartMcp beside it, then verify migrated data and legacy
   # deactivation before the normal behavior suite runs.
   migration_from_keys: [NuminixMcp]
   upgrade_required: true
-  # NuminixMcp v1.0.18 cannot be installed on a pristine Zen Cart 2.0.1
-  # because that core's ScriptedInstaller API predates the release's method
-  # signatures. A migration source therefore cannot exist on the pristine
-  # cell; zc201 still runs the complete v2 lifecycle as a fresh install while
-  # every newer cell proves the cross-key migration.
-  upgrade_fresh_install_zc_versions:
-    '2.0.1': 'NuminixMcp v1.0.18 fatals against the pristine Zen Cart 2.0.1 ScriptedInstaller API, so no pristine-stock migration baseline can be installed there.'
+  # Later v2.x releases use the previous public v2 tag as the same-key upgrade
+  # baseline. The one-time NuminixMcp v1.0.18 cross-key baseline could not install
+  # on pristine Zen Cart 2.0.1, but ZenCartMcp v2.0.0 can, so no zc201 upgrade
+  # exception applies to this release line.
   uninstall_requires_zero_log_changes: true
 custom_tests:
-  # Seeds real Numinix MCP 1.x settings/tokens/table rows before the migration.
+  # Seeds real Numinix MCP 1.x state for a cross-key migration, or existing
+  # ZenCartMcp state for a same-key upgrade.
   - name: mcp-migration-seed
     executor: remote_php
     script: zctest/mcp_migration_seed.php
     stage: before_upgrade
     timeout_seconds: 60
-  # Verifies cross-key data/config/token migration immediately after install.
+  # Verifies migrated legacy state or preserved same-key state immediately after install/upgrade.
   - name: mcp-migration-verify
     executor: remote_php
     script: zctest/mcp_migration_verify.php

@@ -1,7 +1,7 @@
 <?php
 /**
  * zctest custom test (remote_php, before_upgrade): create representative
- * Numinix MCP 1.x state that the ZenCartMcp v2 cross-key install must migrate.
+ * upgrade state appropriate to the selected baseline: Numinix MCP 1.x data for a cross-key migration, or existing ZenCartMcp data for a same-key upgrade.
  */
 $context = json_decode((string) file_get_contents($argv[1]), true);
 if (!is_array($context) || empty($context['fixture_root'])) {
@@ -27,10 +27,34 @@ $query = static function (string $sql) use ($db, $fail): void {
     }
 };
 
+$modeFile = $root . '/zctest_mcp_upgrade_mode.txt';
 $legacy = $db->query("SELECT version, status FROM {$table('plugin_control')} WHERE unique_key = 'NuminixMcp'")->fetch_assoc();
 if ((int) ($legacy['status'] ?? 0) !== 1) {
-    $fail('NuminixMcp baseline is not installed and active');
+    $newBaseline = $db->query("SELECT status, version FROM {$table('plugin_control')} WHERE unique_key = 'ZenCartMcp'")->fetch_assoc();
+    if ((int) ($newBaseline['status'] ?? 0) === 1) {
+        file_put_contents($modeFile, 'same_key_upgrade');
+        foreach ([
+            'ZEN_CART_MCP_PUBLIC_ENABLED' => 'true',
+            'ZEN_CART_MCP_RATE_LIMIT_RPM' => '88',
+        ] as $key => $value) {
+            $query("UPDATE {$table('configuration')} SET configuration_value = '{$value}' WHERE configuration_key = '{$key}'");
+            if ($db->affected_rows < 1) {
+                $fail("same-key configuration {$key} was not installed");
+            }
+        }
+        $sameKeyToken = 'zen_cart_mcp_' . str_repeat('B', 26);
+        $sameKeyHash = hash('sha256', $sameKeyToken);
+        $sameKeyPrefix = substr($sameKeyToken, 0, 19);
+        $query("DELETE FROM {$table('zen_cart_mcp_tokens')} WHERE token_hash = '{$sameKeyHash}'");
+        $query("INSERT INTO {$table('zen_cart_mcp_tokens')} (token_hash, token_prefix, scope, label, created_by, created_at) VALUES ('{$sameKeyHash}', '{$sameKeyPrefix}', 'operator', 'zctest same-key token', 'zctest', NOW())");
+        $query("INSERT INTO {$table('zen_cart_mcp_audit')} (token_prefix, tool_name, args_hash, result_status, result_summary, client_ip, dry_run, created_at) VALUES ('{$sameKeyPrefix}', 'store.ping', '" . hash('sha256', 'same-key-seed') . "', 'ok', 'zctest same-key audit row', '127.0.0.1', 0, NOW())");
+        echo "PASS: same-key ZenCartMcp upgrade state is seeded
+";
+        exit(0);
+    }
+    $fail('neither a NuminixMcp migration baseline nor a ZenCartMcp upgrade baseline is installed and active');
 }
+file_put_contents($modeFile, 'cross_key_migration');
 $new = $db->query("SELECT status FROM {$table('plugin_control')} WHERE unique_key = 'ZenCartMcp'")->fetch_assoc();
 if ((int) ($new['status'] ?? 0) === 1) {
     $fail('ZenCartMcp is unexpectedly active before the migration');

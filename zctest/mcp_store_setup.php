@@ -34,6 +34,12 @@ if (!is_file($root . '/includes/extra_configures/zen_cart_mcp_status.php')) {
     fwrite(STDERR, "installer did not copy the core-status API\n");
     exit(1);
 }
+$manifest = include "{$root}/zc_plugins/ZenCartMcp/{$row['version']}/manifest.php";
+if (!is_array($manifest) || (int) ($manifest['pluginId'] ?? 0) !== 3106) {
+    fwrite(STDERR, "packaged manifest does not carry zen-cart.com plugin ID 3106
+");
+    exit(1);
+}
 
 // The broad behavior flow assumes the stock fresh-install limits. A cross-key
 // migration run deliberately leaves legacy non-default values in place until
@@ -48,12 +54,13 @@ foreach ([
     $db->query("UPDATE {$table('configuration')} SET configuration_value = '{$configValue}' WHERE configuration_key = '{$configKey}'");
 }
 
-// Copy the packaged example extension into the fixture's plugin tree. The
-// browser test installs it through Plugin Manager, exactly as a developer would.
-$exampleSource = "{$root}/zc_plugins/ZenCartMcp/{$row['version']}/docs/example-extension/zc_plugins/ExampleMcpExtension";
+// Copy the packaged example extension template into the fixture's plugin tree.
+// The browser test installs it through Plugin Manager after materializing the
+// template manifest, exactly as the extension guide instructs a developer to do.
+$exampleSource = "{$root}/zc_plugins/ZenCartMcp/{$row['version']}/docs/example-extension/plugin-tree/ExampleMcpExtension";
 $exampleTarget = "{$root}/zc_plugins/ExampleMcpExtension";
 if (!is_dir($exampleSource)) {
-    fwrite(STDERR, "packaged example extension is missing
+    fwrite(STDERR, "packaged example extension template is missing
 ");
     exit(1);
 }
@@ -69,10 +76,15 @@ if (!is_dir($exampleTarget)) {
             if (!is_dir($target)) {
                 mkdir($target, 0755, true);
             }
-        } elseif (!copy($item->getPathname(), $target)) {
-            fwrite(STDERR, "cannot copy the example extension
+        } else {
+            if ($item->getFilename() === 'manifest.php.example') {
+                $target = dirname($target) . '/manifest.php';
+            }
+            if (!copy($item->getPathname(), $target)) {
+                fwrite(STDERR, "cannot copy the example extension template
 ");
-            exit(1);
+                exit(1);
+            }
         }
     }
 }

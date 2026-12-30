@@ -2,11 +2,11 @@
 
 MCP for Zen Cart is the core connector. Store- and company-specific tools belong in a separate extension plugin named for that store or company, not in the core plugin and not as edits inside `zc_plugins/ZenCartMcp`.
 
-This guide is packaged inside the release zip at `zc_plugins/ZenCartMcp/v2.0.0/docs/`. A complete installable example lives beside it in `docs/example-extension/`.
+This guide is packaged inside the release zip at `zc_plugins/ZenCartMcp/v2.0.1/docs/`. A complete example template lives beside it in `docs/example-extension/`.
 
 ## Supported extension surface
 
-The supported API in v2.0.0 is:
+The supported API introduced in v2.0.0 is:
 
 - `ZenCartMcp\Tool` and `ZenCartMcp\AbstractTool`
 - `ZenCartMcp\ShopperTool` for tools a store chatbot may offer to shoppers
@@ -18,11 +18,11 @@ The supported API in v2.0.0 is:
 - `includes/extra_configures/zen_cart_mcp_extensions.php` for simple store drop-ins
 - `zen_cart_mcp_core_available()` in `includes/extra_configures/zen_cart_mcp_status.php` for core detection
 
-New minor versions in the 2.x line are intended to remain backwards compatible with these interfaces. Deprecated compatibility aliases for Numinix MCP 1.x remain in v2.0.0 but are not the supported API for new work.
+New minor versions in the 2.x line are intended to remain backwards compatible with these interfaces. Deprecated compatibility aliases for Numinix MCP 1.x remain in v2.0.x but are not the supported API for new work.
 
 ### Numinix MCP 1.x compatibility, temporary
 
-v2.0.0 still accepts:
+v2.0.x still accepts:
 
 - the `Numinix\Mcp\...` class/interface aliases;
 - `NOTIFY_NUMINIX_MCP_REGISTER_TOOLS` as a legacy registration event;
@@ -68,7 +68,7 @@ The status file deliberately remains after the core is disabled, so this check k
 Copy the example inner tree:
 
 ```
-zc_plugins/ZenCartMcp/v2.0.0/docs/example-extension/zc_plugins/ExampleMcpExtension
+zc_plugins/ZenCartMcp/v2.0.1/docs/example-extension/plugin-tree/ExampleMcpExtension
 ```
 
 to your store's:
@@ -77,7 +77,7 @@ to your store's:
 zc_plugins/ExampleMcpExtension
 ```
 
-Then install **Example MCP Extension** in Plugin Manager. Rename the plugin key, namespace, tool prefix, labels, and behavior for your own store or company. Do not use the `example.` prefix in production.
+Then rename its `v1.0.0/manifest.php.example` file to `manifest.php` and install **Example MCP Extension** in Plugin Manager. The example is distributed this way because a Zen Cart Plugins Library archive may contain only one real plugin manifest; the template is still complete and is not a second installable plugin inside the core package. Rename the plugin key, namespace, tool prefix, labels, and behavior for your own store or company. Do not use the `example.` prefix in production.
 
 The example contains the required three kinds of tools:
 
@@ -265,7 +265,7 @@ Core topics are process topics for tools, not brand copy. Store shipping, return
 includes/zen_cart_mcp/topics/{topic-id}.php
 ```
 
-The legacy `includes/numinix_mcp/topics/` path is still read in v2.0.0. A topic file returns an array with `id`, `title`, `summary`, optional `customer_guidance`, `markdown`, and optional `process` instructions. Use only information the store has approved; do not invent delivery promises or return windows.
+The legacy `includes/numinix_mcp/topics/` path is still read in v2.0.x. A topic file returns an array with `id`, `title`, `summary`, optional `customer_guidance`, `markdown`, and optional `process` instructions. Use only information the store has approved; do not invent delivery promises or return windows.
 
 ## Isolation and collisions
 

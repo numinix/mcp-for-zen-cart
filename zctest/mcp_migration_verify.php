@@ -1,7 +1,7 @@
 <?php
 /**
  * zctest custom test (remote_php, after_upgrade): verify the cross-key
- * NuminixMcp 1.x -> ZenCartMcp 2.x migration copied state and disabled legacy.
+ * selected upgrade path preserved state: either a cross-key NuminixMcp 1.x migration or a same-key ZenCartMcp upgrade.
  */
 $context = json_decode((string) file_get_contents($argv[1]), true);
 if (!is_array($context) || empty($context['fixture_root'])) {
@@ -25,13 +25,57 @@ $one = static function (string $sql) use ($db) {
     return $result ? $result->fetch_assoc() : null;
 };
 
+$versionDirs = glob($root . '/zc_plugins/ZenCartMcp/v*', GLOB_ONLYDIR) ?: [];
+if (count($versionDirs) !== 1) {
+    $fail('expected exactly one deployed ZenCartMcp version directory');
+}
+$candidateVersion = basename((string) $versionDirs[0]);
+$new = $one("SELECT status, version FROM {$table('plugin_control')} WHERE unique_key = 'ZenCartMcp'");
+if ((int) ($new['status'] ?? 0) !== 1 || (string) ($new['version'] ?? '') !== $candidateVersion) {
+    $fail('the candidate ZenCartMcp version is not active after upgrade');
+}
+
+$mode = is_file($root . '/zctest_mcp_upgrade_mode.txt') ? trim((string) file_get_contents($root . '/zctest_mcp_upgrade_mode.txt')) : '';
+if ($mode === 'same_key_upgrade') {
+    foreach ([
+        'ZEN_CART_MCP_PUBLIC_ENABLED' => 'true',
+        'ZEN_CART_MCP_RATE_LIMIT_RPM' => '88',
+    ] as $key => $expected) {
+        $row = $one("SELECT configuration_value FROM {$table('configuration')} WHERE configuration_key = '{$key}'");
+        if ((string) ($row['configuration_value'] ?? '') !== $expected) {
+            $fail("same-key configuration {$key} did not survive the upgrade");
+        }
+    }
+    $sameKeyToken = 'zen_cart_mcp_' . str_repeat('B', 26);
+    $sameKeyHash = hash('sha256', $sameKeyToken);
+    $sameKeyPrefix = substr($sameKeyToken, 0, 19);
+    $token = $one("SELECT token_prefix, scope, label, revoked_at FROM {$table('zen_cart_mcp_tokens')} WHERE token_hash = '{$sameKeyHash}'");
+    if (!$token || (string) $token['token_prefix'] !== $sameKeyPrefix || (string) $token['scope'] !== 'operator' || (string) $token['label'] !== 'zctest same-key token' || !empty($token['revoked_at'])) {
+        $fail('the same-key bearer token did not survive the upgrade');
+    }
+    if (!$one("SELECT audit_id FROM {$table('zen_cart_mcp_audit')} WHERE result_summary = 'zctest same-key audit row'")) {
+        $fail('the same-key audit row did not survive the upgrade');
+    }
+    foreach (['zen_cart_mcp.php', 'numinix_mcp.php'] as $endpointFile) {
+        $content = is_file($root . '/' . $endpointFile) ? (string) file_get_contents($root . '/' . $endpointFile) : '';
+        if (!str_contains($content, 'ZenCartMcp\McpHttpHandler')) {
+            $fail("{$endpointFile} was not refreshed by the same-key upgrade");
+        }
+    }
+    if (!is_file($root . '/includes/extra_configures/zen_cart_mcp_status.php')) {
+        $fail('the copied core-status API is missing after the same-key upgrade');
+    }
+    echo "PASS: same-key ZenCartMcp upgrade completed; legacy migration assertions are not applicable
+";
+    exit(0);
+}
+if ($mode !== 'cross_key_migration') {
+    $fail('the migration seed did not record the upgrade mode');
+}
+
 $legacy = $one("SELECT status, version FROM {$table('plugin_control')} WHERE unique_key = 'NuminixMcp'");
 if ((int) ($legacy['status'] ?? 1) === 1) {
     $fail('legacy NuminixMcp is still active after migration');
-}
-$new = $one("SELECT status, version FROM {$table('plugin_control')} WHERE unique_key = 'ZenCartMcp'");
-if ((int) ($new['status'] ?? 0) !== 1 || (string) ($new['version'] ?? '') !== 'v2.0.0') {
-    $fail('ZenCartMcp v2.0.0 is not active after migration');
 }
 
 foreach ([
@@ -84,7 +128,7 @@ if ((string) ($job['status'] ?? '') !== 'done' || (int) ($job['proposal_count'] 
     $fail('the improvement job row did not migrate');
 }
 
-// Rollback data is deliberately copied rather than moved in v2.0.0.
+// Rollback data is deliberately copied rather than moved in the v2.x migration.
 $legacyTokenRow = $one("SELECT token_hash FROM {$table('numinix_mcp_tokens')} WHERE token_hash = '{$legacyHash}'");
 if (!$legacyTokenRow) {
     $fail('legacy token table data was moved/deleted instead of copied');
@@ -129,7 +173,7 @@ if (!is_file($root . '/includes/extra_configures/zen_cart_mcp_status.php')) {
 if (!defined('DIR_FS_CATALOG')) {
     define('DIR_FS_CATALOG', $root . '/');
 }
-require_once $root . '/zc_plugins/ZenCartMcp/v2.0.0/catalog/includes/library/ZenCartMcp/Services/TopicStoreService.php';
+require_once $root . '/zc_plugins/ZenCartMcp/' . $candidateVersion . '/catalog/includes/library/ZenCartMcp/Services/TopicStoreService.php';
 $topicStore = new ZenCartMcp\Services\TopicStoreService();
 $loadedTopic = $topicStore->loadPhpTopic('zctest-file-topic');
 if ((string) ($loadedTopic['title'] ?? '') !== 'zctest primary topic file') {
@@ -149,7 +193,7 @@ if (($phpTopicMeta['123'] ?? '') !== 'zctest numeric topic file') {
     $fail('a numeric topic filename is missing from fallback metadata');
 }
 
-require_once $root . '/zc_plugins/ZenCartMcp/v2.0.0/catalog/includes/library/ZenCartMcp/Services/ShippingUpgradeService.php';
+require_once $root . '/zc_plugins/ZenCartMcp/' . $candidateVersion . '/catalog/includes/library/ZenCartMcp/Services/ShippingUpgradeService.php';
 class ZctestMigrationCart
 {
     public array $calls = [];
