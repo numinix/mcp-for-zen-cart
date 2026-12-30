@@ -18,7 +18,7 @@ The plugin key and folder are `ZenCartMcp`. The v2.x line replaces the former **
 
 ## Install
 
-1. Copy the `ZenCartMcp` directory from the package's `zc_plugins/` directory into the store's `zc_plugins/` directory, so the store has `zc_plugins/ZenCartMcp/v2.0.1/`.
+1. Copy the `ZenCartMcp` directory from the package's `zc_plugins/` directory into the store's `zc_plugins/` directory, so the store has `zc_plugins/ZenCartMcp/v2.0.2/`.
 2. Open **Admin → Tools → Plugin Manager** and install **MCP for Zen Cart**.
 3. The installer copies `zen_cart_mcp.php`, the legacy `numinix_mcp.php` shim, and `includes/extra_configures/zen_cart_mcp_status.php` into the store. If file permissions prevent that, copy them from the plugin's `catalog/` tree manually.
 4. Open **Admin → Tools → MCP for Zen Cart Settings** and mint a token.
@@ -44,9 +44,9 @@ Zen Cart 2.0.1 note: the released Numinix MCP v1.0.18 installer fatals against a
 
 The release package carries its documentation inside the plugin tree:
 
-- [Packaged documentation](zc_plugins/ZenCartMcp/v2.0.1/docs/index.html)
-- [Extension developer guide](zc_plugins/ZenCartMcp/v2.0.1/docs/extensions.md)
-- [Example extension template](zc_plugins/ZenCartMcp/v2.0.1/docs/example-extension/)
+- [Packaged documentation](zc_plugins/ZenCartMcp/v2.0.2/docs/index.html)
+- [Extension developer guide](zc_plugins/ZenCartMcp/v2.0.2/docs/extensions.md)
+- [Example extension template](zc_plugins/ZenCartMcp/v2.0.2/docs/example-extension/)
 
 ## Testing
 
