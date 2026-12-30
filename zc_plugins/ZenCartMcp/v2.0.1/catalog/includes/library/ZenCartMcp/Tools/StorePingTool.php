@@ -40,7 +40,7 @@ final class StorePingTool extends AbstractTool
             'ok' => true,
             'store_name' => defined('STORE_NAME') ? STORE_NAME : '',
             'server' => 'zen-cart-mcp',
-            'version' => '2.0.0',
+            'version' => '2.0.1',
         ];
     }
 }

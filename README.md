@@ -2,7 +2,7 @@
 
 MCP for Zen Cart is a free, GPL-licensed, store-hosted [Model Context Protocol](https://modelcontextprotocol.io/) connector for Zen Cart 2.1.0 and newer (Zen Cart 2.0.1 as a tested legacy exception). It lets approved AI clients read and — when explicitly authorized — change orders, customers, products, coupons, customer-service requests, topics, and related store data through scoped bearer tokens.
 
-The plugin key and folder are `ZenCartMcp`. v2.0.0 is the migration release from the former **Numinix MCP** plugin (`NuminixMcp`).
+The plugin key and folder are `ZenCartMcp`. The v2.x line replaces the former **Numinix MCP** plugin (`NuminixMcp`) and migrates its store data.
 
 ## Features
 
@@ -18,7 +18,7 @@ The plugin key and folder are `ZenCartMcp`. v2.0.0 is the migration release from
 
 ## Install
 
-1. Copy the `ZenCartMcp` directory from the package's `zc_plugins/` directory into the store's `zc_plugins/` directory, so the store has `zc_plugins/ZenCartMcp/v2.0.0/`.
+1. Copy the `ZenCartMcp` directory from the package's `zc_plugins/` directory into the store's `zc_plugins/` directory, so the store has `zc_plugins/ZenCartMcp/v2.0.1/`.
 2. Open **Admin → Tools → Plugin Manager** and install **MCP for Zen Cart**.
 3. The installer copies `zen_cart_mcp.php`, the legacy `numinix_mcp.php` shim, and `includes/extra_configures/zen_cart_mcp_status.php` into the store. If file permissions prevent that, copy them from the plugin's `catalog/` tree manually.
 4. Open **Admin → Tools → MCP for Zen Cart Settings** and mint a token.
@@ -36,21 +36,21 @@ Back up the database first. Do **not** uninstall Numinix MCP before installing t
 5. Compare `tools/list` before and after for the store's token type, especially on stores with extensions.
 6. Only after verification, remove the old `zc_plugins/NuminixMcp` files. Legacy tables are intentionally retained as rollback data.
 
-Legacy `Numinix\Mcp` extension classes, the legacy notifier, legacy drop-in paths, old token prefixes, and `/numinix_mcp.php` remain supported in v2.0.0. New extensions should use the `ZenCartMcp` API.
+Legacy `Numinix\Mcp` extension classes, the legacy notifier, legacy drop-in paths, old token prefixes, and `/numinix_mcp.php` remain supported in v2.0.x. New extensions should use the `ZenCartMcp` API.
 
-Zen Cart 2.0.1 note: the released Numinix MCP v1.0.18 installer fatals against a pristine Zen Cart 2.0.1 `ScriptedInstaller` API, so a stock 2.0.1 test store cannot contain that baseline. The matrix therefore verifies v2.0.0 as a fresh install on 2.0.1 and verifies the cross-key migration on Zen Cart 2.1.0 and newer. Stores that already run Numinix MCP on 2.0.1 through a backported installer still use the same migration path.
+Zen Cart 2.0.1 note: the released Numinix MCP v1.0.18 installer fatals against a pristine Zen Cart 2.0.1 `ScriptedInstaller` API, so a stock 2.0.1 test store cannot contain that legacy baseline. Stores that already run Numinix MCP on 2.0.1 through a backported installer still use the same migration path.
 
 ## Documentation
 
 The release package carries its documentation inside the plugin tree:
 
-- [Packaged documentation](zc_plugins/ZenCartMcp/v2.0.0/docs/index.html)
-- [Extension developer guide](zc_plugins/ZenCartMcp/v2.0.0/docs/extensions.md)
-- [Installable example extension](zc_plugins/ZenCartMcp/v2.0.0/docs/example-extension/)
+- [Packaged documentation](zc_plugins/ZenCartMcp/v2.0.1/docs/index.html)
+- [Extension developer guide](zc_plugins/ZenCartMcp/v2.0.1/docs/extensions.md)
+- [Example extension template](zc_plugins/ZenCartMcp/v2.0.1/docs/example-extension/)
 
 ## Testing
 
-`zctest/manifest.yaml` is the plugin's testbed contract. The custom matrix fixture checks token scopes, extension isolation, both endpoint shims, legacy-token verification, discount/fee order-total signs, pricing confirmation tokens, public discovery, dry-run behavior, and the packaged example extension.
+`zctest/manifest.yaml` is the plugin's testbed contract. The custom matrix fixture checks token scopes, extension isolation, both endpoint shims, legacy-token verification, discount/fee order-total signs, pricing confirmation tokens, public discovery, dry-run behavior, and the packaged example extension template.
 
 ## Uninstall
 
