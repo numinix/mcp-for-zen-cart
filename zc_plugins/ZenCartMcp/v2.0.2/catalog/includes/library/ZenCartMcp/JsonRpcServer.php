@@ -10,7 +10,7 @@ final class JsonRpcServer
 {
     public const PROTOCOL_VERSION = '2024-11-05';
     public const SERVER_NAME = 'zen-cart-mcp';
-    public const SERVER_VERSION = '2.0.1';
+    public const SERVER_VERSION = '2.0.2';
 
     public function __construct(
         private readonly ToolRegistry $registry,

@@ -2,7 +2,7 @@
 
 MCP for Zen Cart is the core connector. Store- and company-specific tools belong in a separate extension plugin named for that store or company, not in the core plugin and not as edits inside `zc_plugins/ZenCartMcp`.
 
-This guide is packaged inside the release zip at `zc_plugins/ZenCartMcp/v2.0.1/docs/`. A complete example template lives beside it in `docs/example-extension/`.
+This guide is packaged inside the release zip at `zc_plugins/ZenCartMcp/v2.0.2/docs/`. A complete example template lives beside it in `docs/example-extension/`.
 
 ## Supported extension surface
 
@@ -68,7 +68,7 @@ The status file deliberately remains after the core is disabled, so this check k
 Copy the example inner tree:
 
 ```
-zc_plugins/ZenCartMcp/v2.0.1/docs/example-extension/plugin-tree/ExampleMcpExtension
+zc_plugins/ZenCartMcp/v2.0.2/docs/example-extension/plugin-tree/ExampleMcpExtension
 ```
 
 to your store's:
