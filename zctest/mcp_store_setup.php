@@ -66,6 +66,16 @@ foreach ([
 ] as $configKey => $configValue) {
     $db->query("UPDATE {$table('configuration')} SET configuration_value = '{$configValue}' WHERE configuration_key = '{$configKey}'");
 }
+foreach ([
+    'MODULE_SHIPPING_TABLE_TAX_CLASS' => '1',
+    'MODULE_SHIPPING_TABLE_TAX_BASIS' => 'Store',
+] as $configKey => $configValue) {
+    $db->query(
+        "INSERT INTO {$table('configuration')} (configuration_title, configuration_key, configuration_value, configuration_description, configuration_group_id, sort_order, date_added)
+         VALUES ('zctest shipping tax setting', '{$configKey}', '{$configValue}', 'zctest shipping tax setting', 6, 0, NOW())
+         ON DUPLICATE KEY UPDATE configuration_value = '{$configValue}'"
+    );
+}
 
 // Copy the packaged example extension template into the fixture's plugin tree.
 // The browser test installs it through Plugin Manager after materializing the
@@ -255,11 +265,21 @@ file_put_contents($root . '/zctest_legacy_token.txt', $legacyToken);
 
 foreach ([700001 => 'one', 700002 => 'two'] as $id => $who) {
     $email = "zctest-mcp-{$who}@example.com";
+    $shippingModuleCode = $id === 700002 ? 'table_best' : 'flat';
+    $shippingMethod = $id === 700002 ? 'Table Rate (Best Way)' : 'Flat Rate';
+    $shippingTaxRateSql = $id === 700002 ? 'NULL' : '20';
+    $initialTax = $id === 700002 ? 1.35 : 2;
+    $initialTotal = $id === 700002 ? 11.35 : 12;
+    $stateTax = $id === 700002 ? 0.85 : 1.25;
+    $localTax = $id === 700002 ? 0.50 : 0.75;
+    $stateTaxText = '$' . number_format($stateTax, 2);
+    $localTaxText = '$' . number_format($localTax, 2);
+    $initialTotalText = '$' . number_format($initialTotal, 2);
     $queries = [
         "REPLACE INTO {$table('customers')} (customers_id, customers_firstname, customers_lastname, customers_email_address, customers_telephone, customers_password, customers_default_address_id) VALUES ({$id}, 'Zctest', '{$who}', '{$email}', '555-0100', '', {$id})",
         "REPLACE INTO {$table('customers_info')} (customers_info_id, customers_info_date_account_created) VALUES ({$id}, NOW())",
         "REPLACE INTO {$table('address_book')} (address_book_id, customers_id, entry_firstname, entry_lastname, entry_street_address, entry_postcode, entry_city, entry_country_id) VALUES ({$id}, {$id}, 'Zctest', '{$who}', '1 Test St', '10001', 'Test', 223)",
-        "REPLACE INTO {$table('orders')} (orders_id, customers_id, customers_name, customers_email_address, customers_street_address, customers_city, customers_state, customers_postcode, customers_country, delivery_name, delivery_street_address, delivery_city, delivery_state, delivery_postcode, delivery_country, billing_name, billing_state, billing_country, payment_method, payment_module_code, shipping_method, shipping_module_code, shipping_tax_rate, date_purchased, orders_status, currency, currency_value, order_total, order_tax) VALUES ({$id}, {$id}, 'Zctest {$who}', '{$email}', '1 Test St', 'Test', 'NY', '10001', 'United States', 'Zctest {$who}', '1 Test St', 'Test', 'NY', '10001', 'United States', 'Zctest {$who}', 'NY', 'United States', 'Check', 'moneyorder', 'Flat Rate', 'flat', 20, NOW(), 1, 'USD', 1, 12, 2)",
+        "REPLACE INTO {$table('orders')} (orders_id, customers_id, customers_name, customers_email_address, customers_street_address, customers_city, customers_state, customers_postcode, customers_country, delivery_name, delivery_street_address, delivery_city, delivery_state, delivery_postcode, delivery_country, billing_name, billing_state, billing_country, payment_method, payment_module_code, shipping_method, shipping_module_code, shipping_tax_rate, date_purchased, orders_status, currency, currency_value, order_total, order_tax) VALUES ({$id}, {$id}, 'Zctest {$who}', '{$email}', '1 Test St', 'Test', 'FL', '10001', 'United States', 'Zctest {$who}', '1 Test St', 'Test', 'FL', '10001', 'United States', 'Zctest {$who}', 'FL', 'United States', 'Check', 'moneyorder', '{$shippingMethod}', '{$shippingModuleCode}', {$shippingTaxRateSql}, NOW(), 1, 'USD', 1, {$initialTotal}, {$initialTax})",
         "REPLACE INTO {$table('orders_products')} (orders_products_id, orders_id, products_id, products_model, products_name, products_price, final_price, products_tax, products_quantity) VALUES ({$id}, {$id}, 1, 'zctest', 'zctest product {$who}', 10, 10, 10, 1)",
         "DELETE FROM {$table('orders_total')} WHERE orders_id = {$id}",
         "INSERT INTO {$table('orders_total')} (orders_id, title, text, value, class, sort_order) VALUES
@@ -268,10 +288,10 @@ foreach ([700001 => 'one', 700002 => 'two'] as $id => $who) {
           ({$id}, 'Gift Certificate:', '-\$3.00', 3, 'ot_gv', 160),
           ({$id}, 'Group Discount:', '-\$1.00', 1, 'ot_group_pricing', 170),
           ({$id}, 'Low Order Fee:', '\$1.00', 1, 'ot_loworderfee', 180),
-          ({$id}, 'State Tax:', '\$1.25', 1.25, 'ot_tax', 190),
-          ({$id}, 'Local Tax:', '\$0.75', 0.75, 'ot_tax', 191),
-          ({$id}, 'Flat Rate:', '\$5.00', 5, 'ot_shipping', 200),
-          ({$id}, 'Total:', '\$12.00', 12, 'ot_total', 999)",
+          ({$id}, 'State Tax:', '{$stateTaxText}', {$stateTax}, 'ot_tax', 190),
+          ({$id}, 'Local Tax:', '{$localTaxText}', {$localTax}, 'ot_tax', 191),
+          ({$id}, '{$shippingMethod}:', '\$5.00', 5, 'ot_shipping', 200),
+          ({$id}, 'Total:', '{$initialTotalText}', {$initialTotal}, 'ot_total', 999)",
         "DELETE FROM {$table('orders_status_history')} WHERE orders_id = {$id}",
         "INSERT INTO {$table('orders_status_history')} (orders_id, orders_status_id, date_added, customer_notified, comments) VALUES ({$id}, 1, NOW(), 1, 'zctest placed')",
     ];

@@ -510,10 +510,39 @@ final class OrderService
         return (float) zen_get_tax_rate($taxClassId, $countryId, $zoneId);
     }
 
+    private function shippingModuleKey(string $moduleCode): string
+    {
+        global $db;
+        $selection = strtoupper((string) preg_replace('/[^A-Za-z0-9_]/', '', trim($moduleCode)));
+        if ($selection === '') {
+            return '';
+        }
+        $rows = $db->Execute(
+            'SELECT configuration_key FROM ' . TABLE_CONFIGURATION . "
+              WHERE configuration_key LIKE 'MODULE_SHIPPING_%'"
+        );
+        $candidates = [];
+        while (!$rows->EOF) {
+            if (preg_match('/^MODULE_SHIPPING_(.+)_TAX_CLASS$/', (string) $rows->fields['configuration_key'], $matches)) {
+                $candidates[] = (string) $matches[1];
+            }
+            $rows->MoveNext();
+        }
+        $candidates = array_values(array_unique($candidates));
+        usort($candidates, static fn(string $a, string $b): int => strlen($b) <=> strlen($a));
+        foreach ($candidates as $candidate) {
+            if ($selection === $candidate || str_starts_with($selection, $candidate . '_')) {
+                return $candidate;
+            }
+        }
+        $parts = explode('_', $selection);
+        return (string) ($parts[0] ?? '');
+    }
+
     private function shippingModuleTaxRate(int $ordersId, string $moduleCode): float
     {
         global $db;
-        $module = strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', $moduleCode));
+        $module = $this->shippingModuleKey($moduleCode);
         if ($module === '') {
             return 0.0;
         }
@@ -601,8 +630,9 @@ final class OrderService
             'SELECT value FROM ' . TABLE_ORDERS_TOTAL . '
               WHERE orders_id = ' . (int) $ordersId . ' AND class = \'ot_tax\' LIMIT 1'
         );
-        $shippingTaxRate = array_key_exists('shipping_tax_rate', $order->info)
-            ? (float) ($order->info['shipping_tax_rate'] ?? 0)
+        $recordedShippingTaxRate = $order->info['shipping_tax_rate'] ?? null;
+        $shippingTaxRate = $recordedShippingTaxRate !== null
+            ? (float) $recordedShippingTaxRate
             : $this->shippingModuleTaxRate($ordersId, (string) ($order->info['shipping_module_code'] ?? ''));
         $shippingTax = $shipping > 0 && $shippingTaxRate > 0 && function_exists('zen_calculate_tax')
             ? zen_calculate_tax($shipping, $shippingTaxRate)
@@ -736,12 +766,35 @@ final class OrderService
                 300
              )'
         );
+        $sets = [
+            'shipping_module_code = \'' . $db->prepareInput($module) . '\'',
+            'shipping_method = \'' . $db->prepareInput(rtrim($title, ' :')) . '\'',
+        ];
+        if ($this->columnExists(TABLE_ORDERS, 'shipping_tax_rate')) {
+            $sets[] = 'shipping_tax_rate = \'' . $db->prepareInput((string) $this->shippingModuleTaxRate($ordersId, $module)) . '\'';
+        }
         $db->Execute(
             'UPDATE ' . TABLE_ORDERS . '
-                SET shipping_module_code = \'' . $db->prepareInput($module) . '\'
+                SET ' . implode(', ', $sets) . '
               WHERE orders_id = ' . (int) $ordersId
         );
         $this->recalculateTotals($ordersId);
+    }
+
+    private function columnExists(string $table, string $column): bool
+    {
+        global $db;
+        static $cache = [];
+        $key = $table . '.' . $column;
+        if (array_key_exists($key, $cache)) {
+            return $cache[$key];
+        }
+        if (!preg_match('/^[A-Za-z0-9_]+$/', $table) || !preg_match('/^[A-Za-z0-9_]+$/', $column)) {
+            return $cache[$key] = false;
+        }
+        $result = $db->Execute('SHOW COLUMNS FROM ' . $table . " LIKE '" . $column . "'");
+        $cache[$key] = $result && $result->RecordCount() > 0;
+        return $cache[$key];
     }
 
     public function resendConfirmation(int $ordersId): void

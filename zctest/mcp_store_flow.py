@@ -311,6 +311,27 @@ with sync_playwright() as p:
     check(cross_cancel.get("action") == "queued" and "removed" not in str(cross_cancel.get("customer_summary", "")).lower(), "partial cancel does not claim another order's line was removed", cross_cancel)
     check(len(other_order_products) == 1 and other_order_products[0].get("products_name") == "zctest product two", "partial cancel cannot remove another customer's order line", other_order_products)
 
+    # Composite shipping selections resolve their module key before reading
+    # module configuration when the historical rate is absent, and a later
+    # method change refreshes the stored rate.
+    fallback_totals = result(call(tokens["admin"], "order.totals.recalculate", {"orders_id": 700002})).get("totals", [])
+    fallback_total_rows = [row for row in fallback_totals if row.get("class") == "ot_total"]
+    fallback_tax_rows = [row for row in fallback_totals if row.get("class") == "ot_tax"]
+    check(len(fallback_total_rows) == 1 and abs(float(fallback_total_rows[0]["value"]) - 11.35) < 0.001 and len(fallback_tax_rows) == 1 and abs(float(fallback_tax_rows[0]["value"]) - 1.35) < 0.001, "missing shipping tax rate falls back to the composite selection's module", fallback_totals)
+    set_table = result(call(tokens["admin"], "order.shipping.method.set", {"orders_id": 700001, "module": "table_best", "title": "Table Rate (Best Way):", "cost": 5}))
+    check(set_table.get("ok") is True, "shipping method accepts a composite selection id", set_table)
+    table_order = result(call(tokens["operator"], "order.get", {"orders_id": 700001}))
+    table_totals = table_order.get("totals", [])
+    table_total_rows = [row for row in table_totals if row.get("class") == "ot_total"]
+    table_tax_rows = [row for row in table_totals if row.get("class") == "ot_tax"]
+    check(len(table_total_rows) == 1 and abs(float(table_total_rows[0]["value"]) - 11.35) < 0.001 and len(table_tax_rows) == 1 and abs(float(table_tax_rows[0]["value"]) - 1.35) < 0.001, "composite shipping selection uses its module tax rate", table_totals)
+    set_flat = result(call(tokens["admin"], "order.shipping.method.set", {"orders_id": 700001, "module": "flat", "title": "Flat Rate:", "cost": 5}))
+    check(set_flat.get("ok") is True, "shipping method can switch back to an untaxed module", set_flat)
+    flat_totals = result(call(tokens["operator"], "order.get", {"orders_id": 700001})).get("totals", [])
+    flat_total_rows = [row for row in flat_totals if row.get("class") == "ot_total"]
+    flat_tax_rows = [row for row in flat_totals if row.get("class") == "ot_tax"]
+    check(len(flat_total_rows) == 1 and abs(float(flat_total_rows[0]["value"]) - 11.0) < 0.001 and len(flat_tax_rows) == 1 and abs(float(flat_tax_rows[0]["value"]) - 1.0) < 0.001, "shipping method change refreshes the stored tax rate", flat_totals)
+
     # The packaged example mutation demonstrates dry-run, payload-bound
     # confirmation, and exactly one real change after confirmation.
     example_args = {"orders_id": 700002, "comment": "zctest example extension note"}
