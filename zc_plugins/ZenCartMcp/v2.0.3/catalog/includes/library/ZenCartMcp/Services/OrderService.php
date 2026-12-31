@@ -315,6 +315,7 @@ final class OrderService
 
     public function addLine(int $ordersId, int $productsId, float $qty, ?float $price = null): int
     {
+        $this->assertPositiveQuantity($qty);
         $this->requireEditOrders();
         global $db;
         $product = $db->Execute(
@@ -382,7 +383,11 @@ final class OrderService
             throw new ToolException('order_line_not_found', 404);
         }
         if ($qty !== null) {
-            $this->adjustProductStock((int) $row->fields['products_id'], (float) $row->fields['products_quantity'] - $qty);
+            $this->assertPositiveQuantity($qty);
+            $this->adjustProductStock(
+                (int) $row->fields['products_id'],
+                max(0.0, (float) $row->fields['products_quantity']) - $qty
+            );
         }
         try {
             $db->Execute(
@@ -399,7 +404,10 @@ final class OrderService
                   WHERE orders_products_id = ' . (int) $ordersProductsId
             );
             if ($qty !== null) {
-                $this->adjustProductStock((int) $row->fields['products_id'], $qty - (float) $row->fields['products_quantity']);
+                $this->adjustProductStock(
+                    (int) $row->fields['products_id'],
+                    $qty - max(0.0, (float) $row->fields['products_quantity'])
+                );
             }
             throw $e;
         }
@@ -432,7 +440,10 @@ final class OrderService
             throw new ToolException('order_line_not_found', 404);
         }
         $ordersId = (int) $row->fields['orders_id'];
-        $this->adjustProductStock((int) $row->fields['products_id'], (float) $row->fields['products_quantity']);
+        $this->adjustProductStock(
+            (int) $row->fields['products_id'],
+            max(0.0, (float) $row->fields['products_quantity'])
+        );
         $db->Execute(
             'DELETE FROM ' . TABLE_ORDERS_PRODUCTS_ATTRIBUTES . '
               WHERE orders_products_id = ' . (int) $ordersProductsId
@@ -441,6 +452,13 @@ final class OrderService
             'DELETE FROM ' . TABLE_ORDERS_PRODUCTS . ' WHERE orders_products_id = ' . (int) $ordersProductsId
         );
         $this->recalculateTotals($ordersId);
+    }
+
+    private function assertPositiveQuantity(float $qty): void
+    {
+        if (!is_finite($qty) || $qty <= 0.0) {
+            throw new ToolException('invalid_quantity', 400, ['hint' => 'Quantity must be greater than zero.']);
+        }
     }
 
     /**
@@ -479,8 +497,12 @@ final class OrderService
         }
     }
 
-    private function orderTaxRate(int $ordersId, int $taxClassId, ?string $taxBasis = null): float
-    {
+    private function orderTaxRate(
+        int $ordersId,
+        int $taxClassId,
+        ?string $taxBasis = null,
+        bool $storeBasisRequiresMatch = false
+    ): float {
         if ($taxClassId <= 0 || !function_exists('zen_get_tax_rate')) {
             return 0.0;
         }
@@ -497,19 +519,23 @@ final class OrderService
         $deliveryZoneId = $this->resolveZoneId((string) $order->fields['delivery_state'], $deliveryCountryId);
         $billingZoneId = $this->resolveZoneId((string) $order->fields['billing_state'], $billingCountryId);
         $basis = $taxBasis ?? (defined('STORE_PRODUCT_TAX_BASIS') ? STORE_PRODUCT_TAX_BASIS : 'Shipping');
-        if ($basis === 'Store'
-            && ($deliveryZoneId === (int) STORE_ZONE || $billingZoneId === (int) STORE_ZONE)
-        ) {
-            $countryId = (int) STORE_COUNTRY;
-            $zoneId = (int) STORE_ZONE;
-        } else {
-            $billing = $basis === 'Billing';
-            $countryId = $billing ? $billingCountryId : $deliveryCountryId;
-            if ($countryId <= 0) {
-                throw new ToolException('order_country_unresolvable', 422, ['orders_id' => $ordersId]);
+        if ($basis === 'Store') {
+            if ($billingZoneId === (int) STORE_ZONE) {
+                return (float) zen_get_tax_rate($taxClassId, $billingCountryId, $billingZoneId);
             }
-            $zoneId = $billing ? $billingZoneId : $deliveryZoneId;
+            if ($deliveryZoneId === (int) STORE_ZONE) {
+                return (float) zen_get_tax_rate($taxClassId, $deliveryCountryId, $deliveryZoneId);
+            }
+            if ($storeBasisRequiresMatch) {
+                return 0.0;
+            }
         }
+        $billing = $basis === 'Billing';
+        $countryId = $billing ? $billingCountryId : $deliveryCountryId;
+        if ($countryId <= 0) {
+            throw new ToolException('order_country_unresolvable', 422, ['orders_id' => $ordersId]);
+        }
+        $zoneId = $billing ? $billingZoneId : $deliveryZoneId;
         return (float) zen_get_tax_rate($taxClassId, $countryId, $zoneId);
     }
 
@@ -563,7 +589,9 @@ final class OrderService
         if ($taxClass <= 0) {
             return 0.0;
         }
-        return $this->orderTaxRate($ordersId, $taxClass, (string) ($settings[$prefix . '_TAX_BASIS'] ?? 'Shipping'));
+        $basis = (string) ($settings[$prefix . '_TAX_BASIS']
+            ?? (defined('STORE_SHIPPING_TAX_BASIS') ? STORE_SHIPPING_TAX_BASIS : 'Shipping'));
+        return $this->orderTaxRate($ordersId, $taxClass, $basis, true);
     }
 
     private function resolveCountryId(string $country): int

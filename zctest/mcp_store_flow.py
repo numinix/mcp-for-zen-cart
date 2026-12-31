@@ -290,6 +290,10 @@ with sync_playwright() as p:
     # Order-line changes go through the detected editable-order path and stock
     # is decremented and restored, never applied to another customer's order.
     before_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
+    negative_add = call(tokens["admin"], "order.line.add", {"orders_id": 700001, "products_id": 1, "quantity": -1, "price": 1})
+    negative_update = call(tokens["admin"], "order.line.update", {"orders_products_id": 700001, "quantity": -1})
+    after_negative_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
+    check(refused(negative_add) and refused(negative_update) and after_negative_qty == before_qty, "negative order-line quantities are refused without changing stock", {"add": negative_add, "update": negative_update, "before": before_qty, "after": after_negative_qty})
     too_many = call(tokens["admin"], "order.line.add", {"orders_id": 700001, "products_id": 1, "quantity": int(before_qty) + 1, "price": 1})
     check(refused(too_many), "order.line.add rejects insufficient stock", too_many)
     unchanged_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
@@ -318,6 +322,10 @@ with sync_playwright() as p:
     fallback_total_rows = [row for row in fallback_totals if row.get("class") == "ot_total"]
     fallback_tax_rows = [row for row in fallback_totals if row.get("class") == "ot_tax"]
     check(len(fallback_total_rows) == 1 and abs(float(fallback_total_rows[0]["value"]) - 11.35) < 0.001 and len(fallback_tax_rows) == 1 and abs(float(fallback_tax_rows[0]["value"]) - 1.35) < 0.001, "missing shipping tax rate falls back to the composite selection's module", fallback_totals)
+    out_of_zone_totals = result(call(tokens["admin"], "order.totals.recalculate", {"orders_id": 700005})).get("totals", [])
+    out_of_zone_total_rows = [row for row in out_of_zone_totals if row.get("class") == "ot_total"]
+    out_of_zone_tax_rows = [row for row in out_of_zone_totals if row.get("class") == "ot_tax"]
+    check(len(out_of_zone_total_rows) == 1 and abs(float(out_of_zone_total_rows[0]["value"]) - 11.0) < 0.001 and len(out_of_zone_tax_rows) == 1 and abs(float(out_of_zone_tax_rows[0]["value"]) - 1.0) < 0.001, "store-basis shipping tax is zero outside the store zone", out_of_zone_totals)
     set_table = result(call(tokens["admin"], "order.shipping.method.set", {"orders_id": 700001, "module": "table_best", "title": "Table Rate (Best Way):", "cost": 5}))
     check(set_table.get("ok") is True, "shipping method accepts a composite selection id", set_table)
     table_order = result(call(tokens["operator"], "order.get", {"orders_id": 700001}))

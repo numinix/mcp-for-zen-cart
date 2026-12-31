@@ -5,7 +5,7 @@
  * Verifies the installer copied both endpoint shims and the core-status API,
  * adds extension tools through the new drop-in and the legacy Numinix\Mcp
  * observer namespace, seeds a migrated-format legacy bearer token, and creates
- * four customers with an order each.
+ * five customers with an order each.
  */
 $context = json_decode((string) file_get_contents($argv[1]), true);
 if (!is_array($context) || empty($context['fixture_root'])) {
@@ -327,17 +327,18 @@ if (is_array($descriptionRow)) {
 }
 $db->query("INSERT IGNORE INTO {$table('products_to_categories')} (products_id, categories_id) VALUES ({$deletedLineProductsId}, 1)");
 
-foreach ([700001 => 'one', 700002 => 'two', 700003 => 'three', 700004 => 'four'] as $id => $who) {
+foreach ([700001 => 'one', 700002 => 'two', 700003 => 'three', 700004 => 'four', 700005 => 'five'] as $id => $who) {
     $email = "zctest-mcp-{$who}@example.com";
     $lineProductsId = $id === 700004 ? $deletedLineProductsId : 1;
     $oneTimeCharges = $id === 700003 ? 2.0 : 0.0;
     $lineBase = 10.0 + $oneTimeCharges;
     $productTaxAmount = round($lineBase * 0.10, 2);
-    $shippingTaxRate = $id === 700002 ? 0.07 : 0.20;
+    $shippingTaxRate = $id === 700002 ? 0.07 : ($id === 700005 ? 0.0 : 0.20);
     $shippingTaxAmount = round(5.0 * $shippingTaxRate, 2);
-    $shippingModuleCode = $id === 700002 ? 'table_best' : 'flat';
-    $shippingMethod = $id === 700002 ? 'Table Rate (Best Way)' : 'Flat Rate';
-    $shippingTaxRateSql = $id === 700002 ? 'NULL' : '20';
+    $shippingModuleCode = in_array($id, [700002, 700005], true) ? 'table_best' : 'flat';
+    $shippingMethod = in_array($id, [700002, 700005], true) ? 'Table Rate (Best Way)' : 'Flat Rate';
+    $shippingTaxRateSql = in_array($id, [700002, 700005], true) ? 'NULL' : '20';
+    $orderState = $id === 700005 ? 'NY' : 'FL';
     $initialTax = round($productTaxAmount + $shippingTaxAmount, 2);
     // The fixture's negative adjustments total -$5, exactly offsetting the
     // $5 shipping row in the final total.
@@ -352,7 +353,7 @@ foreach ([700001 => 'one', 700002 => 'two', 700003 => 'three', 700004 => 'four']
         "REPLACE INTO {$table('customers')} (customers_id, customers_firstname, customers_lastname, customers_email_address, customers_telephone, customers_password, customers_default_address_id) VALUES ({$id}, 'Zctest', '{$who}', '{$email}', '555-0100', '', {$id})",
         "REPLACE INTO {$table('customers_info')} (customers_info_id, customers_info_date_account_created) VALUES ({$id}, NOW())",
         "REPLACE INTO {$table('address_book')} (address_book_id, customers_id, entry_firstname, entry_lastname, entry_street_address, entry_postcode, entry_city, entry_country_id) VALUES ({$id}, {$id}, 'Zctest', '{$who}', '1 Test St', '10001', 'Test', 223)",
-        "REPLACE INTO {$table('orders')} (orders_id, customers_id, customers_name, customers_email_address, customers_street_address, customers_city, customers_state, customers_postcode, customers_country, delivery_name, delivery_street_address, delivery_city, delivery_state, delivery_postcode, delivery_country, billing_name, billing_state, billing_country, payment_method, payment_module_code, shipping_method, shipping_module_code, shipping_tax_rate, date_purchased, orders_status, currency, currency_value, order_total, order_tax) VALUES ({$id}, {$id}, 'Zctest {$who}', '{$email}', '1 Test St', 'Test', 'FL', '10001', 'United States', 'Zctest {$who}', '1 Test St', 'Test', 'FL', '10001', 'United States', 'Zctest {$who}', 'FL', 'United States', 'Check', 'moneyorder', '{$shippingMethod}', '{$shippingModuleCode}', {$shippingTaxRateSql}, NOW(), 1, 'USD', 1, {$initialTotal}, {$initialTax})",
+        "REPLACE INTO {$table('orders')} (orders_id, customers_id, customers_name, customers_email_address, customers_street_address, customers_city, customers_state, customers_postcode, customers_country, delivery_name, delivery_street_address, delivery_city, delivery_state, delivery_postcode, delivery_country, billing_name, billing_state, billing_country, payment_method, payment_module_code, shipping_method, shipping_module_code, shipping_tax_rate, date_purchased, orders_status, currency, currency_value, order_total, order_tax) VALUES ({$id}, {$id}, 'Zctest {$who}', '{$email}', '1 Test St', 'Test', '{$orderState}', '10001', 'United States', 'Zctest {$who}', '1 Test St', 'Test', '{$orderState}', '10001', 'United States', 'Zctest {$who}', '{$orderState}', 'United States', 'Check', 'moneyorder', '{$shippingMethod}', '{$shippingModuleCode}', {$shippingTaxRateSql}, NOW(), 1, 'USD', 1, {$initialTotal}, {$initialTax})",
         "REPLACE INTO {$table('orders_products')} (orders_products_id, orders_id, products_id, products_model, products_name, products_price, final_price, products_tax, products_quantity, onetime_charges) VALUES ({$id}, {$id}, {$lineProductsId}, 'zctest', 'zctest product {$who}', 10, 10, 10, 1, {$oneTimeCharges})",
         "DELETE FROM {$table('orders_total')} WHERE orders_id = {$id}",
         "INSERT INTO {$table('orders_total')} (orders_id, title, text, value, class, sort_order) VALUES
