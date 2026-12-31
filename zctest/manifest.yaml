@@ -2,7 +2,7 @@
 schema: 1
 plugin:
   key: ZenCartMcp
-  version: v2.0.2
+  version: v2.0.3
   package_root: zc_plugins
 package:
   include:
