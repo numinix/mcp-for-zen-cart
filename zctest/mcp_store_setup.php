@@ -5,7 +5,7 @@
  * Verifies the installer copied both endpoint shims and the core-status API,
  * adds extension tools through the new drop-in and the legacy Numinix\Mcp
  * observer namespace, seeds a migrated-format legacy bearer token, and creates
- * two customers with an order each.
+ * four customers with an order each.
  */
 $context = json_decode((string) file_get_contents($argv[1]), true);
 if (!is_array($context) || empty($context['fixture_root'])) {
@@ -59,10 +59,12 @@ foreach ([
     'ZEN_CART_MCP_DRY_RUN' => 'false',
     'ZEN_CART_MCP_RATE_LIMIT_RPM' => '120',
     'ZEN_CART_MCP_CANCEL_MODE' => 'cancel_refund_auto',
+    'ZEN_CART_MCP_CANCEL_REFUND_AUTO_ENABLED' => 'true',
     'ZEN_CART_MCP_CANCEL_REFUND_PENDING_STATUS_ID' => '2',
     'ZEN_CART_MCP_CANCEL_CANCELLED_STATUS_ID' => '4',
     'ZEN_CART_MCP_ALLOW_TEMP_PASSWORD' => 'true',
     'EMAIL_ARCHIVE' => 'true',
+    'STOCK_LIMITED' => 'true',
 ] as $configKey => $configValue) {
     $db->query("UPDATE {$table('configuration')} SET configuration_value = '{$configValue}' WHERE configuration_key = '{$configKey}'");
 }
@@ -202,6 +204,34 @@ class ZctestConfigTool implements Tool
     }
 }
 
+class ZctestProductDeleteTool implements Tool
+{
+    public function name(): string { return 'zctest.product.delete'; }
+    public function description(): string { return 'Deletes the allowlisted disposable fixture product.'; }
+    public function requiredScope(): string { return 'admin'; }
+    public function isMutating(): bool { return true; }
+    public function inputSchema(): array
+    {
+        return ['type' => 'object', 'properties' => ['products_id' => ['type' => 'integer']], 'required' => ['products_id']];
+    }
+    public function execute(ToolContext $ctx, array $args): array
+    {
+        $ctx->requireMutationAllowed();
+        if ($ctx->dryRun) {
+            return ['dry_run' => true];
+        }
+        $productsId = (int) ($args['products_id'] ?? 0);
+        if ($productsId !== 900001) {
+            throw new \ZenCartMcp\ToolException('fixture_product_not_allowlisted', 400);
+        }
+        global $db;
+        $db->Execute('DELETE FROM ' . TABLE_PRODUCTS_TO_CATEGORIES . ' WHERE products_id = ' . $productsId);
+        $db->Execute('DELETE FROM ' . TABLE_PRODUCTS_DESCRIPTION . ' WHERE products_id = ' . $productsId);
+        $db->Execute('DELETE FROM ' . TABLE_PRODUCTS . ' WHERE products_id = ' . $productsId);
+        return ['ok' => true];
+    }
+}
+
 class zcObserverZctestMcp extends AbstractExtensionObserver
 {
     public function __construct()
@@ -218,7 +248,7 @@ class zcObserverZctestMcp extends AbstractExtensionObserver
         }
     }
 
-    protected function tools(): array { return [new ZctestStaffTool(), new ZctestShopperTool(), new ZctestEmailArchiveTool(), new ZctestConfigTool()]; }
+    protected function tools(): array { return [new ZctestStaffTool(), new ZctestShopperTool(), new ZctestEmailArchiveTool(), new ZctestConfigTool(), new ZctestProductDeleteTool()]; }
 }
 PHP);
 
@@ -263,15 +293,58 @@ if (!$db->query("INSERT INTO {$table('zen_cart_mcp_tokens')} (token_hash, token_
 }
 file_put_contents($root . '/zctest_legacy_token.txt', $legacyToken);
 
-foreach ([700001 => 'one', 700002 => 'two'] as $id => $who) {
+// Clone stock product 1 into a disposable product that the flow can delete
+// while an historical order line still references it.
+$deletedLineProductsId = 900001;
+$productRow = $db->query("SELECT * FROM {$table('products')} WHERE products_id = 1 LIMIT 1")->fetch_assoc();
+if (!is_array($productRow)) {
+    fwrite(STDERR, "stock product 1 is missing\n");
+    exit(1);
+}
+$productRow['products_id'] = $deletedLineProductsId;
+$productRow['products_model'] = 'zctest-deleted-product';
+$productColumns = [];
+$productValues = [];
+foreach ($productRow as $column => $value) {
+    $productColumns[] = '`' . str_replace('`', '', (string) $column) . '`';
+    $productValues[] = $value === null ? 'NULL' : "'" . $db->real_escape_string((string) $value) . "'";
+}
+if (!$db->query("REPLACE INTO {$table('products')} (" . implode(',', $productColumns) . ') VALUES (' . implode(',', $productValues) . ')')) {
+    fwrite(STDERR, "cannot clone the deleted-line fixture product: " . $db->error . "\n");
+    exit(1);
+}
+$descriptionRow = $db->query("SELECT * FROM {$table('products_description')} WHERE products_id = 1 LIMIT 1")->fetch_assoc();
+if (is_array($descriptionRow)) {
+    $descriptionRow['products_id'] = $deletedLineProductsId;
+    $descriptionRow['products_name'] = 'zctest deleted-line product';
+    $descriptionColumns = [];
+    $descriptionValues = [];
+    foreach ($descriptionRow as $column => $value) {
+        $descriptionColumns[] = '`' . str_replace('`', '', (string) $column) . '`';
+        $descriptionValues[] = $value === null ? 'NULL' : "'" . $db->real_escape_string((string) $value) . "'";
+    }
+    $db->query("REPLACE INTO {$table('products_description')} (" . implode(',', $descriptionColumns) . ') VALUES (' . implode(',', $descriptionValues) . ')');
+}
+$db->query("INSERT IGNORE INTO {$table('products_to_categories')} (products_id, categories_id) VALUES ({$deletedLineProductsId}, 1)");
+
+foreach ([700001 => 'one', 700002 => 'two', 700003 => 'three', 700004 => 'four'] as $id => $who) {
     $email = "zctest-mcp-{$who}@example.com";
+    $lineProductsId = $id === 700004 ? $deletedLineProductsId : 1;
+    $oneTimeCharges = $id === 700003 ? 2.0 : 0.0;
+    $lineBase = 10.0 + $oneTimeCharges;
+    $productTaxAmount = round($lineBase * 0.10, 2);
+    $shippingTaxRate = $id === 700002 ? 0.07 : 0.20;
+    $shippingTaxAmount = round(5.0 * $shippingTaxRate, 2);
     $shippingModuleCode = $id === 700002 ? 'table_best' : 'flat';
     $shippingMethod = $id === 700002 ? 'Table Rate (Best Way)' : 'Flat Rate';
     $shippingTaxRateSql = $id === 700002 ? 'NULL' : '20';
-    $initialTax = $id === 700002 ? 1.35 : 2;
-    $initialTotal = $id === 700002 ? 11.35 : 12;
-    $stateTax = $id === 700002 ? 0.85 : 1.25;
-    $localTax = $id === 700002 ? 0.50 : 0.75;
+    $initialTax = round($productTaxAmount + $shippingTaxAmount, 2);
+    // The fixture's negative adjustments total -$5, exactly offsetting the
+    // $5 shipping row in the final total.
+    $initialTotal = round($lineBase + $initialTax, 2);
+    $stateTax = round($initialTax * 0.625, 2);
+    $localTax = round($initialTax - $stateTax, 2);
+    $subTotalText = '$' . number_format($lineBase, 2);
     $stateTaxText = '$' . number_format($stateTax, 2);
     $localTaxText = '$' . number_format($localTax, 2);
     $initialTotalText = '$' . number_format($initialTotal, 2);
@@ -280,10 +353,10 @@ foreach ([700001 => 'one', 700002 => 'two'] as $id => $who) {
         "REPLACE INTO {$table('customers_info')} (customers_info_id, customers_info_date_account_created) VALUES ({$id}, NOW())",
         "REPLACE INTO {$table('address_book')} (address_book_id, customers_id, entry_firstname, entry_lastname, entry_street_address, entry_postcode, entry_city, entry_country_id) VALUES ({$id}, {$id}, 'Zctest', '{$who}', '1 Test St', '10001', 'Test', 223)",
         "REPLACE INTO {$table('orders')} (orders_id, customers_id, customers_name, customers_email_address, customers_street_address, customers_city, customers_state, customers_postcode, customers_country, delivery_name, delivery_street_address, delivery_city, delivery_state, delivery_postcode, delivery_country, billing_name, billing_state, billing_country, payment_method, payment_module_code, shipping_method, shipping_module_code, shipping_tax_rate, date_purchased, orders_status, currency, currency_value, order_total, order_tax) VALUES ({$id}, {$id}, 'Zctest {$who}', '{$email}', '1 Test St', 'Test', 'FL', '10001', 'United States', 'Zctest {$who}', '1 Test St', 'Test', 'FL', '10001', 'United States', 'Zctest {$who}', 'FL', 'United States', 'Check', 'moneyorder', '{$shippingMethod}', '{$shippingModuleCode}', {$shippingTaxRateSql}, NOW(), 1, 'USD', 1, {$initialTotal}, {$initialTax})",
-        "REPLACE INTO {$table('orders_products')} (orders_products_id, orders_id, products_id, products_model, products_name, products_price, final_price, products_tax, products_quantity) VALUES ({$id}, {$id}, 1, 'zctest', 'zctest product {$who}', 10, 10, 10, 1)",
+        "REPLACE INTO {$table('orders_products')} (orders_products_id, orders_id, products_id, products_model, products_name, products_price, final_price, products_tax, products_quantity, onetime_charges) VALUES ({$id}, {$id}, {$lineProductsId}, 'zctest', 'zctest product {$who}', 10, 10, 10, 1, {$oneTimeCharges})",
         "DELETE FROM {$table('orders_total')} WHERE orders_id = {$id}",
         "INSERT INTO {$table('orders_total')} (orders_id, title, text, value, class, sort_order) VALUES
-          ({$id}, 'Sub-Total:', '\$10.00', 10, 'ot_subtotal', 100),
+          ({$id}, 'Sub-Total:', '{$subTotalText}', {$lineBase}, 'ot_subtotal', 100),
           ({$id}, 'Coupon:', '-\$2.00', 2, 'ot_coupon', 150),
           ({$id}, 'Gift Certificate:', '-\$3.00', 3, 'ot_gv', 160),
           ({$id}, 'Group Discount:', '-\$1.00', 1, 'ot_group_pricing', 170),

@@ -332,6 +332,28 @@ with sync_playwright() as p:
     flat_tax_rows = [row for row in flat_totals if row.get("class") == "ot_tax"]
     check(len(flat_total_rows) == 1 and abs(float(flat_total_rows[0]["value"]) - 11.0) < 0.001 and len(flat_tax_rows) == 1 and abs(float(flat_tax_rows[0]["value"]) - 1.0) < 0.001, "shipping method change refreshes the stored tax rate", flat_totals)
 
+    # A partially cancelled line is refunded for the amount actually removed
+    # from the order: merchandise, its tax, and any one-time line charge.
+    partial_cancel = result(call(tokens["admin"], "order.cancel.request", {
+        "orders_id": 700003,
+        "customers_id": 700003,
+        "partial": True,
+        "orders_products_id": 700003,
+    }))
+    refund_amount = partial_cancel.get("refund", {}).get("amount")
+    check(partial_cancel.get("action") == "line_removed_refund_pending" and refund_amount is not None and abs(float(refund_amount) - 13.20) < 0.001, "partial cancellation refund includes line tax and one-time charges", partial_cancel)
+
+    # Historical order lines remain editable even when the catalog product has
+    # since been deleted; stock restoration is skipped only for that missing
+    # catalog row.
+    deleted_fixture_product = result(call(tokens["admin"], "zctest.product.delete", {"products_id": 900001}))
+    check(deleted_fixture_product.get("ok") is True, "fixture can delete the disposable catalog product", deleted_fixture_product)
+    deleted_line_args = {"orders_products_id": 700004}
+    deleted_line_preview = result(call(tokens["admin"], "order.preview", {"action": "order.line.remove", "payload": deleted_line_args}))
+    deleted_line_args["confirm_token"] = deleted_line_preview["confirm_token"]
+    deleted_line_result = result(call(tokens["admin"], "order.line.remove", deleted_line_args))
+    check(deleted_line_result.get("ok") is True, "order lines remain removable after their catalog product is deleted", deleted_line_result)
+
     # The packaged example mutation demonstrates dry-run, payload-bound
     # confirmation, and exactly one real change after confirmation.
     example_args = {"orders_id": 700002, "comment": "zctest example extension note"}

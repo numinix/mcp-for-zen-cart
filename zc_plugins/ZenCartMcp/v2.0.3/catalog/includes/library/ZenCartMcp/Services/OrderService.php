@@ -467,6 +467,9 @@ final class OrderService
                   WHERE products_id = ' . (int) $baseProductsId . ' LIMIT 1'
             );
             if ($exists->EOF) {
+                if ($delta > 0) {
+                    return;
+                }
                 throw new ToolException('product_not_found', 404);
             }
             throw new ToolException('insufficient_stock', 409, [
