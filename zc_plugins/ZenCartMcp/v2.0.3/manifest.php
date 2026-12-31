@@ -2,7 +2,7 @@
 /**
  * MCP for Zen Cart — store-hosted Model Context Protocol for Zen Cart admin.
  */
-$pluginId = !function_exists('zen_get_zcversion') || version_compare(preg_replace('/[^0-9.]/', '', (string) zen_get_zcversion()), '2.1.0', '>=') ? 3106 : 0;
+$pluginId = !function_exists('zen_get_zcversion') || version_compare(preg_replace('/[^0-9.]/', '', (string) zen_get_zcversion()), '2.1.1', '>=') ? 3106 : 0;
 
 return [
     'pluginVersion' => 'v2.0.3',

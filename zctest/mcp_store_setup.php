@@ -24,7 +24,7 @@ if ((int) ($row['status'] ?? 0) !== 1) {
     fwrite(STDERR, "MCP for Zen Cart is not installed\n");
     exit(1);
 }
-$expectedPluginId = version_compare((string) ($context['zen_cart_version'] ?? ''), '2.1.0', '>=') ? 3106 : 0;
+$expectedPluginId = version_compare((string) ($context['zen_cart_version'] ?? ''), '2.1.1', '>=') ? 3106 : 0;
 if ((int) ($row['zc_contrib_id'] ?? -1) !== $expectedPluginId) {
     fwrite(STDERR, "installed plugin ID does not match this Zen Cart core\n");
     exit(1);

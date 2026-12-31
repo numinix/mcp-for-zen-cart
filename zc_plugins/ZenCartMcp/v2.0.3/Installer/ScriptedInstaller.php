@@ -148,7 +148,7 @@ class ScriptedInstaller extends ScriptedInstallBase
 
     private function alignPluginContribId(): void
     {
-        $contribId = function_exists('zen_get_zcversion') && version_compare(preg_replace('/[^0-9.]/', '', (string) zen_get_zcversion()), '2.1.0', '<') ? 0 : 3106;
+        $contribId = function_exists('zen_get_zcversion') && version_compare(preg_replace('/[^0-9.]/', '', (string) zen_get_zcversion()), '2.1.1', '<') ? 0 : 3106;
         $this->dbConn->Execute("UPDATE " . TABLE_PLUGIN_CONTROL . " SET zc_contrib_id = {$contribId} WHERE unique_key = 'ZenCartMcp'");
     }
 
