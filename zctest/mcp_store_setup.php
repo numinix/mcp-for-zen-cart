@@ -34,6 +34,14 @@ if (!is_file($root . '/includes/extra_configures/zen_cart_mcp_status.php')) {
     fwrite(STDERR, "installer did not copy the core-status API\n");
     exit(1);
 }
+if (!is_dir($root . '/.well-known')) {
+    mkdir($root . '/.well-known', 0755, true);
+}
+file_put_contents(
+    $root . '/.well-known/mcp.json',
+    json_encode(['other_plugin' => ['endpoint' => 'https://example.test/mcp']], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)
+);
+file_put_contents($root . '/.well-known/.htaccess', "# zctest marker\nRequire all granted\n");
 $manifest = include "{$root}/zc_plugins/ZenCartMcp/{$row['version']}/manifest.php";
 if (!is_array($manifest) || (int) ($manifest['pluginId'] ?? 0) !== 3106) {
     fwrite(STDERR, "packaged manifest does not carry zen-cart.com plugin ID 3106
@@ -50,6 +58,10 @@ foreach ([
     'ZEN_CART_MCP_PUBLIC_ENABLED' => 'false',
     'ZEN_CART_MCP_DRY_RUN' => 'false',
     'ZEN_CART_MCP_RATE_LIMIT_RPM' => '120',
+    'ZEN_CART_MCP_CANCEL_MODE' => 'cancel_refund_auto',
+    'ZEN_CART_MCP_CANCEL_REFUND_PENDING_STATUS_ID' => '2',
+    'ZEN_CART_MCP_CANCEL_CANCELLED_STATUS_ID' => '4',
+    'EMAIL_ARCHIVE' => 'true',
 ] as $configKey => $configValue) {
     $db->query("UPDATE {$table('configuration')} SET configuration_value = '{$configValue}' WHERE configuration_key = '{$configKey}'");
 }
@@ -129,6 +141,28 @@ class ZctestLegacyOverrideTool implements Tool
     public function execute(ToolContext $ctx, array $args): array { return ['legacy_override' => true]; }
 }
 
+class ZctestEmailArchiveTool implements Tool
+{
+    public function name(): string { return 'zctest.email_archive.find'; }
+    public function description(): string { return 'Finds a sent email in the store archive.'; }
+    public function requiredScope(): string { return 'operator'; }
+    public function isMutating(): bool { return false; }
+    public function inputSchema(): array
+    {
+        return ['type' => 'object', 'properties' => ['to' => ['type' => 'string'], 'subject_contains' => ['type' => 'string'], 'text_contains' => ['type' => 'string']]];
+    }
+    public function execute(ToolContext $ctx, array $args): array
+    {
+        global $db;
+        $sql = "SELECT email_to_address, email_subject, email_text, email_html FROM " . TABLE_EMAIL_ARCHIVE . " WHERE email_to_address = :to: AND email_subject LIKE :subject: AND (email_text LIKE :body: OR email_html LIKE :body:) ORDER BY date_sent DESC LIMIT 1";
+        $sql = $db->bindVars($sql, ':to:', (string) ($args['to'] ?? ''), 'string');
+        $sql = $db->bindVars($sql, ':subject:', '%' . (string) ($args['subject_contains'] ?? '') . '%', 'string');
+        $sql = $db->bindVars($sql, ':body:', '%' . (string) ($args['text_contains'] ?? '') . '%', 'string');
+        $row = $db->Execute($sql);
+        return $row->EOF ? ['found' => false] : ['found' => true, 'to' => $row->fields['email_to_address'], 'subject' => $row->fields['email_subject'], 'text' => $row->fields['email_text'], 'html' => $row->fields['email_html']];
+    }
+}
+
 class zcObserverZctestMcp extends AbstractExtensionObserver
 {
     public function __construct()
@@ -145,7 +179,7 @@ class zcObserverZctestMcp extends AbstractExtensionObserver
         }
     }
 
-    protected function tools(): array { return [new ZctestStaffTool(), new ZctestShopperTool()]; }
+    protected function tools(): array { return [new ZctestStaffTool(), new ZctestShopperTool(), new ZctestEmailArchiveTool()]; }
 }
 PHP);
 
@@ -217,6 +251,8 @@ foreach ([700001 => 'one', 700002 => 'two'] as $id => $who) {
         }
     }
 }
+$db->query("UPDATE {$table('products')} SET products_quantity = 50, master_categories_id = 1 WHERE products_id = 1");
+
 // Zen Cart 2.x fixtures intentionally rename the admin directory. Seed only
 // the extension-registered Edit Orders entry point there so order.get proves
 // both extension registration and storefront discovery of that directory

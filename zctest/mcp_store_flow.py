@@ -5,6 +5,8 @@ endpoint with every kind of token. Runs after mcp_store_setup.php.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import html
 import json
 import os
@@ -30,24 +32,29 @@ def check(ok: bool, label: str, detail: object = "") -> None:
         failures += 1
 
 
-def post(token: str | None, body: str, endpoint: str = ENDPOINT) -> requests.Response:
+def post(token: str | None, body: str, endpoint: str = ENDPOINT, extra_headers: dict | None = None) -> requests.Response:
     # Basic auth, where a store has it, needs the Authorization header itself.
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json"} | (extra_headers or {})
     if token:
         headers["X-MCP-Authorization"] = "Bearer " + token
     return requests.post(endpoint, data=body, headers=headers, auth=BASIC, timeout=60, verify=False)
 
 
-def rpc(token: str | None, method: str, params: dict | None = None, endpoint: str = ENDPOINT) -> dict:
-    answer = post(token, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}), endpoint)
+def rpc(token: str | None, method: str, params: dict | None = None, endpoint: str = ENDPOINT, headers: dict | None = None) -> dict:
+    answer = post(token, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}), endpoint, headers)
     try:
         return answer.json() | {"http": answer.status_code}
     except ValueError:
         return {"http": answer.status_code, "not_json": answer.text[:400]}
 
 
-def call(token: str | None, name: str, arguments: dict | None = None, endpoint: str = ENDPOINT) -> dict:
-    return rpc(token, "tools/call", {"name": name, "arguments": arguments or {}}, endpoint)
+def call(token: str | None, name: str, arguments: dict | None = None, endpoint: str = ENDPOINT, headers: dict | None = None) -> dict:
+    return rpc(token, "tools/call", {"name": name, "arguments": arguments or {}}, endpoint, headers)
+
+
+def shopper_headers(token: str, customers_id: int) -> dict:
+    signature = hmac.new(token.encode(), f"customer:{customers_id}".encode(), hashlib.sha256).hexdigest()
+    return {"X-MCP-Customer-Identity": f"{customers_id}.{signature}"}
 
 
 def result(answer: dict) -> dict:
@@ -138,6 +145,7 @@ with sync_playwright() as p:
     # seed deliberately sets public discovery on to prove the old setting moves;
     # migration_verify checks that evidence before this broader flow starts.
     submit("save_settings", {"enabled": "true", "public_enabled": "false", "dry_run": "false"})
+    check(page.locator('select[name="enabled"]').input_value() == "true" and page.locator('select[name="public_enabled"]').input_value() == "false" and page.locator('select[name="dry_run"]').input_value() == "false", "settings redisplays the just-saved database values")
 
     # The endpoint itself.
     answer = requests.get(ENDPOINT, auth=BASIC, timeout=60, verify=False)
@@ -169,17 +177,58 @@ with sync_playwright() as p:
     check(result(call(tokens["operator"], "order.get", {"orders_id": 799999})).get("error") == "order_not_found", "operator: an unknown order is not found")
     found_orders = result(call(tokens["operator"], "order.search", {"email": "zctest-mcp-two@example.com"})).get("orders", [])
     check([str(o["orders_id"]) for o in found_orders] == ["700002"], "operator: order.search finds one customer's order", found_orders)
-    check(result(call(tokens["chatbot"], "zctest.points", {"customers_id": 700001})) == {"points_for": 700001}, "chatbot: the shopper tool answers")
+    chatbot_one = shopper_headers(tokens["chatbot"], 700001)
+    chatbot_two = shopper_headers(tokens["chatbot"], 700002)
+    check(result(call(tokens["chatbot"], "zctest.points", {"customers_id": 700001}, headers=chatbot_one)) == {"points_for": 700001}, "chatbot: the signed shopper tool answers")
+    answer = call(tokens["chatbot"], "zctest.points", {"customers_id": 700002}, headers=chatbot_one)
+    check(refused(answer), "chatbot: a signed shopper cannot act on another customer", answer)
     check(result(call(tokens["operator"], "zctest.legacy_override")) == {"legacy_override": True}, "operator: a legacy observer override registers its custom tool")
     check(result(call(tokens["operator"], "zctest.dropin")) == {"dropin": True}, "operator: the extra_configures drop-in tool answers")
     check(result(call(tokens["operator"], "example.store_time")).get("ok") is True, "example extension: the read-only tool answers")
-    check(result(call(tokens["chatbot"], "example.shopper_points", {"customers_id": 700001})).get("customers_id") == 700001, "example extension: the shopper tool answers a chatbot token")
+    check(result(call(tokens["chatbot"], "example.shopper_points", {"customers_id": 700001}, headers=chatbot_one)).get("customers_id") == 700001, "example extension: the shopper tool answers a signed chatbot token")
+    answer = call(tokens["chatbot"], "example.shopper_points", {"customers_id": 700001}, headers=chatbot_two)
+    check(refused(answer), "example extension: a mismatched signed shopper is refused", answer)
     enriched_product = result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {})
     check(enriched_product.get("example_inventory_note") == "Example enrichment for product 1", "example extension: product enrichment adds a field", enriched_product)
     check(enriched_product.get("products_name") != "example core-key overwrite attempt", "example extension: product enrichment cannot overwrite a core key", enriched_product)
     for name in ("zctest.staff", "order.get", "customer.get", "order.status.set"):
         answer = call(tokens["chatbot"], name, {"orders_id": 700001, "customers_id": 700001, "orders_status": 2})
         check(answer.get("error", {}).get("message") == "tool_not_found", f"chatbot: {name} is refused", answer)
+
+    # Chatbot actions stay bound to the signed shopper in the chat.
+    reset_existing = result(call(tokens["chatbot"], "customer.password.reset", {"email": "zctest-mcp-one@example.com"}, headers=chatbot_one))
+    reset_missing = result(call(tokens["operator"], "customer.password.reset", {"email": "nobody@example.com"}))
+    check(refused(call(tokens["chatbot"], "customer.password.reset", {"email": "nobody@example.com"}, headers=chatbot_one)), "chatbot: password reset is bound to the signed shopper")
+    check(reset_existing.get("message") == reset_missing.get("message") and not reset_existing.get("sent"), "password reset gives one anti-enumeration answer", {"existing": reset_existing, "missing": reset_missing})
+    answer = call(tokens["operator"], "zctest.email_archive.find", {"to": "zctest-mcp-one@example.com", "subject_contains": "password", "text_contains": "reset"})
+    check(result(answer).get("found") is True, "password reset dispatches the store email", result(answer))
+    answer = call(tokens["chatbot"], "customer.newsletter.set", {"customers_id": 700002, "subscribed": True}, headers=chatbot_one)
+    check(refused(answer), "chatbot: newsletter cannot change another customer", answer)
+
+    verify_empty = call(tokens["chatbot"], "email.verification.verify", {"email": "zctest-mcp-one@example.com", "code": "000000"}, headers=chatbot_one)
+    check(refused(verify_empty), "email verification requires a real emailed code", verify_empty)
+    sent = result(call(tokens["chatbot"], "email.verification.send", {"email": "zctest-mcp-one@example.com", "name": "Zctest one"}, headers=chatbot_one))
+    check(sent.get("sent") is True and "verification_code" not in sent, "verification send does not expose the code", sent)
+    archived_code = result(call(tokens["operator"], "zctest.email_archive.find", {"to": "zctest-mcp-one@example.com", "subject_contains": "verification"}))
+    code_match = re.search(r"\b\d{6}\b", (archived_code.get("text") or "") + (archived_code.get("html") or ""))
+    check(archived_code.get("found") is True and bool(code_match), "verification code is delivered by email", archived_code)
+    verified = result(call(tokens["chatbot"], "email.verification.verify", {"email": "zctest-mcp-one@example.com", "code": code_match.group(0) if code_match else "999999"}, headers=chatbot_one))
+    check(verified.get("verified") is True, "the emailed verification code verifies", verified)
+
+    # Every listed tool answers a controlled JSON-RPC result when required
+    # values are missing; validation happens before PHP reads undefined keys.
+    # Use a fresh bucket for the exhaustive sweep because migrated stores can
+    # legitimately retain a lower per-token rate limit than the flow needs.
+    submit("mint_token", {"scope": "admin", "label": "zctest validation sweep"})
+    text = page.locator("body").inner_text()
+    found = re.search(r"zen_cart_mcp_[A-Z2-7]{26}", text)
+    sweep_token = found.group(0) if found else ""
+    missing_argument_answers = []
+    for name, tool in sorted(listed["admin"].items()):
+        required = tool["inputSchema"].get("required") or []
+        if required:
+            missing_argument_answers.append(call(sweep_token, name, {}))
+    check(len(missing_argument_answers) > 40 and all("result" in answer for answer in missing_argument_answers), "tools with required arguments return controlled validation errors", missing_argument_answers[:3])
 
     # Changing an order.
     def history() -> list[dict]:
@@ -205,6 +254,40 @@ with sync_playwright() as p:
     check(refused(wrong) or result(wrong).get("error"), "a pricing token for a different final state is refused", wrong)
     updated = result(call(tokens["admin"], "product.pricing.update", preview_args | {"confirm_token": confirm_token}))
     check(updated.get("ok") is True, "the matching pricing confirmation token is accepted", updated)
+    updated_product = result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {})
+    check(str(updated_product.get("master_categories_id")) != "" and float(updated_product.get("products_price_sorter", -1)) >= 0, "product pricing keeps derived fields valid", updated_product)
+
+    # Order email and status paths validate real records and use Zen Cart mail.
+    resent = result(call(tokens["chatbot"], "order.confirmation.resend", {"orders_id": 700001, "customers_id": 700001}, headers=chatbot_one))
+    check(resent.get("ok") is True, "order confirmation resend succeeds", resent)
+    archived_confirmation = result(call(tokens["operator"], "zctest.email_archive.find", {"to": "zctest-mcp-one@example.com", "subject_contains": "Order", "text_contains": "700001"}))
+    check(archived_confirmation.get("found") is True, "order confirmation resend dispatches email", archived_confirmation)
+    check(refused(call(tokens["admin"], "order.status.set", {"orders_id": 799999, "orders_status": 2})), "order status rejects a missing order")
+    check(refused(call(tokens["admin"], "order.status.set", {"orders_id": 700001, "orders_status": 9999})), "order status rejects a missing status")
+    status_result = result(call(tokens["admin"], "order.status.set", {"orders_id": 700001, "orders_status": 2, "comment": "zctest customer notice", "notify_customer": True}))
+    check(status_result.get("ok") is True, "order status update succeeds", status_result)
+    archived_status = result(call(tokens["operator"], "zctest.email_archive.find", {"to": "zctest-mcp-one@example.com", "subject_contains": "Order", "text_contains": "zctest customer notice"}))
+    check(archived_status.get("found") is True, "customer notification sends an order email", archived_status)
+
+    # Order-line changes go through the detected editable-order path and stock
+    # is decremented and restored, never applied to another customer's order.
+    before_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
+    added_line = result(call(tokens["admin"], "order.line.add", {"orders_id": 700001, "products_id": 1, "quantity": 1, "price": 1}))
+    added_id = int(added_line.get("orders_products_id") or 0)
+    check(added_id > 0, "order.line.add finds the Edit Orders path", added_line)
+    after_add_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
+    check(after_add_qty == before_qty - 1, "order.line.add decrements stock", {"before": before_qty, "after": after_add_qty})
+    call(tokens["admin"], "order.line.update", {"orders_products_id": added_id, "quantity": 2})
+    after_update_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
+    check(after_update_qty == before_qty - 2, "order.line.update adjusts stock by the quantity delta", {"before": before_qty, "after": after_update_qty})
+    remove_preview = result(call(tokens["admin"], "order.preview", {"action": "order.line.remove", "payload": {"orders_products_id": added_id}}))
+    removed = result(call(tokens["admin"], "order.line.remove", {"orders_products_id": added_id, "confirm_token": remove_preview.get("confirm_token")}))
+    restored_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
+    check(removed.get("ok") is True and restored_qty == before_qty, "order.line.remove restores stock", {"removed": removed, "restored": restored_qty})
+    cross_cancel = result(call(tokens["operator"], "order.cancel.request", {"orders_id": 700001, "customers_id": 700001, "partial": True, "orders_products_id": 700002}))
+    other_order_products = result(call(tokens["operator"], "order.get", {"orders_id": 700002})).get("products", [])
+    check(cross_cancel.get("action") == "queued" and "removed" not in str(cross_cancel.get("customer_summary", "")).lower(), "partial cancel does not claim another order's line was removed", cross_cancel)
+    check(len(other_order_products) == 1 and other_order_products[0].get("products_name") == "zctest product two", "partial cancel cannot remove another customer's order line", other_order_products)
 
     # The packaged example mutation demonstrates dry-run, payload-bound
     # confirmation, and exactly one real change after confirmation.
@@ -222,6 +305,18 @@ with sync_playwright() as p:
     example_history = result(call(tokens["operator"], "order.get", {"orders_id": 700002})).get("status_history", [])
     example_notes = [h for h in example_history if h.get("comments") == "zctest example extension note"]
     check(len(example_notes) == 1 and str(example_notes[0]["customer_notified"]) == "-1", "example extension: exactly one private note was added", example_history)
+
+    # The four formerly-writing dry-run tools leave the review queues alone.
+    before_fact_drafts = len(result(call(tokens["operator"], "kb.fact.list", {"status": "all"})).get("drafts", []))
+    call(tokens["operator"], "kb.fact.propose", {"claim": "zctest dry-run fact", "evidence": {"tool": "store.ping"}, "dry_run": True})
+    call(tokens["operator"], "kb.fact.decide", {"draft_id": 1, "decision": "rejected", "dry_run": True})
+    after_fact_drafts = len(result(call(tokens["operator"], "kb.fact.list", {"status": "all"})).get("drafts", []))
+    check(after_fact_drafts == before_fact_drafts, "kb fact dry runs do not write drafts", {"before": before_fact_drafts, "after": after_fact_drafts})
+    before_improvements = len(result(call(tokens["operator"], "improvement.list", {"status": "all"})).get("drafts", []))
+    call(tokens["operator"], "improvement.propose", {"kind": "topic_gap", "claim": "zctest dry-run improvement", "dry_run": True})
+    call(tokens["operator"], "improvement.decide", {"draft_id": 1, "decision": "rejected", "dry_run": True})
+    after_improvements = len(result(call(tokens["operator"], "improvement.list", {"status": "all"})).get("drafts", []))
+    check(after_improvements == before_improvements, "improvement dry runs do not write drafts", {"before": before_improvements, "after": after_improvements})
 
     # Every tool must answer, the ones that change something as a dry run. It
     # may refuse the arguments, but must not stop with a PHP or database error.
@@ -249,11 +344,13 @@ with sync_playwright() as p:
     check(list(names(rpc(None, "tools/list"))) == ["store.ping"], "public: only store.ping is offered without a token")
     check(refused(call(None, "order.get", {"orders_id": 700001})), "public: an order is refused")
     answer = requests.get(BASE + ".well-known/mcp.json", auth=BASIC, timeout=60, verify=False)
-    check(answer.status_code == 200 and ENDPOINT in answer.text.replace("\\/", "/"), "public: the discovery file names the endpoint", (answer.status_code, answer.text[:300]))
+    discovery = answer.json() if answer.status_code == 200 else {}
+    check(ENDPOINT in answer.text.replace("\\/", "/") and discovery.get("other_plugin", {}).get("endpoint") == "https://example.test/mcp", "public: discovery merges MCP data with another plugin", (answer.status_code, answer.text[:300]))
     submit("save_settings", save | {"dry_run": "true"})
     check(rpc(None, "tools/list")["http"] == 401, "public off: a token is needed again")
     answer = requests.get(BASE + ".well-known/mcp.json", auth=BASIC, timeout=60, verify=False)
-    check(answer.status_code == 404, "public off: the discovery file is gone", answer.status_code)
+    discovery = answer.json() if answer.status_code == 200 else {}
+    check(answer.status_code == 200 and discovery.get("other_plugin", {}).get("endpoint") == "https://example.test/mcp" and ENDPOINT not in answer.text.replace("\\/", "/"), "public off: MCP discovery is removed without deleting another plugin", (answer.status_code, answer.text[:300]))
     before = len(history())
     call(tokens["operator"], "order.comment.add", {"orders_id": 700001, "comment": "zctest store dry run"})
     check(len(history()) == before, "the store's dry-run setting stops changes")
