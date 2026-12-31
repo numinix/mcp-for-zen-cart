@@ -680,7 +680,6 @@ final class OrderService
         // low-order fee is taxed from its own tax class, never the products' rate.
         if (function_exists('zen_calculate_tax')) {
             $productTax += $this->discountTaxAdjustment($ordersId, $order->products, $productTax, $subtotal);
-            $productTax += $this->lowOrderFeeTax($ordersId);
         }
 
         $shippingRow = $db->Execute(
@@ -701,6 +700,8 @@ final class OrderService
             ? zen_calculate_tax($shipping, $shippingTaxRate)
             : 0.0;
         $tax = $productTax + $shippingTax;
+        $feeTax = $this->lowOrderFeeTax($ordersId);
+        $tax += $feeTax;
 
         $adjustmentRows = $db->Execute(
             'SELECT class, value FROM ' . TABLE_ORDERS_TOTAL . '
@@ -714,7 +715,12 @@ final class OrderService
             );
             $adjustmentRows->MoveNext();
         }
+        // A tax-inclusive fee is stored gross. Its tax is now in $tax, so the
+        // total must use the net fee or the tax is counted twice.
         $total = $subtotal + $shipping + $tax + $adjustments;
+        if (defined('DISPLAY_PRICE_WITH_TAX') && DISPLAY_PRICE_WITH_TAX === 'true') {
+            $total -= $feeTax;
+        }
         $currency = (string) ($existingOrder->fields['currency'] ?? '');
         $currencyValue = (float) ($existingOrder->fields['currency_value'] ?? 1);
         $this->runInTransaction(function () use (
@@ -1031,10 +1037,8 @@ final class OrderService
             ? (string) MODULE_ORDER_TOTAL_GROUP_PRICING_CALC_TAX
             : 'Standard';
         if ($groupMode === 'Standard' && $subtotal > 0.0) {
-            $adjustment += zen_calculate_tax(
-                $this->orderTotalClassSum($ordersId, ['ot_group_pricing']),
-                ($productTax / $subtotal) * 100
-            );
+            $rate = ($productTax / $subtotal) * 100;
+            $adjustment -= $this->includedTax(abs($this->orderTotalClassSum($ordersId, ['ot_group_pricing'])), $rate);
         }
         $couponMode = defined('MODULE_ORDER_TOTAL_COUPON_CALC_TAX')
             ? (string) MODULE_ORDER_TOTAL_COUPON_CALC_TAX
@@ -1043,10 +1047,8 @@ final class OrderService
             $coupon = abs($this->orderTotalClassSum($ordersId, ['ot_coupon']));
             $eligible = $this->couponEligibleBase($ordersId, $products);
             if ($coupon > 0.0 && $eligible['amount'] > 0.0) {
-                $adjustment -= zen_calculate_tax(
-                    min($coupon, $eligible['amount']),
-                    ($eligible['tax'] / $eligible['amount']) * 100
-                );
+                $rate = ($eligible['tax'] / $eligible['amount']) * 100;
+                $adjustment -= $this->includedTax(min($coupon, $eligible['amount']), $rate);
             }
         }
         return $adjustment;
@@ -1199,7 +1201,22 @@ final class OrderService
         if ($classId <= 0) {
             return 0.0;
         }
-        return zen_calculate_tax($fee, $this->orderTaxRate($ordersId, $classId));
+        return $this->includedTax($fee, $this->orderTaxRate($ordersId, $classId));
+    }
+
+    /**
+     * Tax already inside a stored amount when the store shows prices with tax,
+     * or the tax to add when it shows prices without tax.
+     */
+    private function includedTax(float $amount, float $rate): float
+    {
+        if ($amount <= 0.0 || $rate <= 0.0 || !function_exists('zen_calculate_tax')) {
+            return 0.0;
+        }
+        if (defined('DISPLAY_PRICE_WITH_TAX') && DISPLAY_PRICE_WITH_TAX === 'true') {
+            return $amount - ($amount / (1 + ($rate / 100)));
+        }
+        return zen_calculate_tax($amount, $rate);
     }
 
     private function orderTotalAdjustmentContribution(string $class, float $value): float
