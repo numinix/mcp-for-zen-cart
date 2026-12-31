@@ -37,6 +37,7 @@ function _zen_cart_mcp_config_value(string $key, string $default): string
 }
 
 $messages = [];
+$errors = [];
 $mintedToken = null;
 $action = $_POST['zen_cart_mcp_action'] ?? '';
 
@@ -58,13 +59,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && _zen_cart_mcp_csrf_ok()) {
         $messages[] = 'Settings saved.';
     } elseif ($action === 'mint_token') {
         $store = new TokenStore($db);
-        $minted = $store->mint(
-            (string) ($_POST['scope'] ?? TokenStore::SCOPE_OPERATOR),
-            trim((string) ($_POST['label'] ?? '')) ?: null,
-            $_SESSION['admin_id'] ?? null
-        );
-        $mintedToken = $minted['raw_token'];
-        $messages[] = 'Token minted — copy it now; it will not be shown again.';
+        try {
+            $minted = $store->mint(
+                (string) ($_POST['scope'] ?? TokenStore::SCOPE_OPERATOR),
+                trim((string) ($_POST['label'] ?? '')) ?: null,
+                $_SESSION['admin_id'] ?? null
+            );
+            $mintedToken = $minted['raw_token'];
+            $messages[] = 'Token minted — copy it now; it will not be shown again.';
+        } catch (InvalidArgumentException $e) {
+            $errors[] = 'Invalid token scope.';
+        }
     } elseif ($action === 'revoke_token') {
         (new TokenStore($db))->revoke((int) ($_POST['token_id'] ?? 0));
         $messages[] = 'Token revoked.';
@@ -98,6 +103,9 @@ $documentationUrl = rtrim(DIR_WS_CATALOG, '/') . '/zc_plugins/ZenCartMcp/' . bas
 
 <?php foreach ($messages as $msg): ?>
 <div class="alert alert-success"><?php echo htmlspecialchars($msg, ENT_QUOTES); ?></div>
+<?php endforeach; ?>
+<?php foreach ($errors as $msg): ?>
+<div class="alert alert-danger"><?php echo htmlspecialchars($msg, ENT_QUOTES); ?></div>
 <?php endforeach; ?>
 
 <form method="post">

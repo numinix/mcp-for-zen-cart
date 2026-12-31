@@ -113,6 +113,12 @@ with sync_playwright() as p:
     page.goto(settings_url)
     check(not any(t in page.content() for t in tokens.values() if t), "tokens are shown only once")
     check(all(f"zctest {scope}" in page.content() for scope in tokens), "every token is listed")
+    page.goto(settings_url)
+    mint_form = page.locator('form:has(input[name="zen_cart_mcp_action"][value="mint_token"])').first
+    mint_form.locator('select[name="scope"]').evaluate("e => { const o = document.createElement('option'); o.value = 'bogus'; o.text = 'bogus'; e.appendChild(o); e.value = 'bogus'; }")
+    mint_form.locator('button[type="submit"]').click()
+    page.wait_for_load_state("load")
+    check(any("Invalid token scope." in text for text in page.locator(".alert-danger").all_inner_texts()), "settings rejects an unknown token scope")
 
     # The copy-paste client snippets are part of the release surface. Each
     # client uses a different remote-transport dialect, so parse the rendered
@@ -261,6 +267,9 @@ with sync_playwright() as p:
     check(updated.get("ok") is True, "the matching pricing confirmation token is accepted", updated)
     updated_product = result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {})
     check(str(updated_product.get("master_categories_id")) == "2" and float(updated_product.get("products_price_sorter", -1)) >= 0, "product pricing keeps derived fields valid", updated_product)
+    invalid_status = call(tokens["admin"], "product.status.set", {"products_id": 1, "status": 7})
+    invalid_email = call(tokens["admin"], "customer.email.update", {"customers_id": 700001, "email": "not an email"})
+    check(refused(invalid_status) and refused(invalid_email), "product status and customer email inputs are validated", {"status": invalid_status, "email": invalid_email})
 
     # Order email and status paths validate real records and use Zen Cart mail.
     resent = result(call(tokens["chatbot"], "order.confirmation.resend", {"orders_id": 700001, "customers_id": 700001}, headers=chatbot_one))
@@ -361,6 +370,28 @@ with sync_playwright() as p:
     deleted_line_args["confirm_token"] = deleted_line_preview["confirm_token"]
     deleted_line_result = result(call(tokens["admin"], "order.line.remove", deleted_line_args))
     check(deleted_line_result.get("ok") is True, "order lines remain removable after their catalog product is deleted", deleted_line_result)
+
+    # Destructive customer/category operations leave related rows usable rather
+    # than pointing at the deleted record.
+    replacement_address = result(call(tokens["admin"], "customer.address.add", {"customers_id": 700002, "address": {"firstname": "Zctest", "lastname": "two", "street_address": "2 Test St", "postcode": "10001", "city": "Test", "state": "FL", "country_id": 223, "zone_id": 19}}))
+    replacement_address_id = int(replacement_address.get("address_book_id") or 0)
+    delete_address_args = {"address_book_id": 700002}
+    delete_address_preview = result(call(tokens["admin"], "order.preview", {"action": "customer.address.delete", "payload": delete_address_args}))
+    delete_address_args["confirm_token"] = delete_address_preview.get("confirm_token")
+    delete_address_result = result(call(tokens["admin"], "customer.address.delete", delete_address_args))
+    customer_after_address_delete = result(call(tokens["operator"], "customer.get", {"customers_id": 700002})).get("customer", {})
+    check(delete_address_result.get("ok") is True and replacement_address_id > 0 and int(customer_after_address_delete.get("customers_default_address_id") or 0) == replacement_address_id, "deleting the default address assigns an existing replacement", {"result": delete_address_result, "customer": customer_after_address_delete})
+    parent_category = result(call(tokens["admin"], "category.create", {"name": "zctest delete parent", "parent_id": 0}))
+    parent_category_id = int(parent_category.get("categories_id") or 0)
+    child_category = result(call(tokens["admin"], "category.create", {"name": "zctest delete child", "parent_id": parent_category_id}))
+    child_category_id = int(child_category.get("categories_id") or 0)
+    delete_category_args = {"categories_id": parent_category_id, "force": True}
+    delete_category_preview = result(call(tokens["admin"], "order.preview", {"action": "category.delete", "payload": delete_category_args}))
+    delete_category_args["confirm_token"] = delete_category_preview.get("confirm_token")
+    delete_category_result = result(call(tokens["admin"], "category.delete", delete_category_args))
+    root_categories = result(call(tokens["operator"], "category.tree", {"parent_id": 0})).get("categories", [])
+    reparented = [row for row in root_categories if int(row.get("categories_id") or 0) == child_category_id]
+    check(delete_category_result.get("ok") is True and len(reparented) == 1, "forced category delete reparents its subcategories", {"result": delete_category_result, "categories_id": child_category_id})
 
     # The packaged example mutation demonstrates dry-run, payload-bound
     # confirmation, and exactly one real change after confirmation.

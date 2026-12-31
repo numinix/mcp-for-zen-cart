@@ -11,6 +11,7 @@ use ZenCartMcp\ToolException;
 final class OrderService
 {
     private static array $extraEditOrdersEntryPoints = [];
+    private bool $transactionActive = false;
 
     public static function registerEditOrdersEntryPoint(string $entryPoint): void
     {
@@ -317,20 +318,19 @@ final class OrderService
     {
         $this->assertPositiveQuantity($qty);
         $this->requireEditOrders();
-        global $db;
-        $product = $db->Execute(
-            'SELECT products_id, products_model, products_price, products_tax_class_id
-               FROM ' . TABLE_PRODUCTS . ' WHERE products_id = ' . (int) $productsId . ' LIMIT 1'
-        );
-        if ($product->EOF) {
-            throw new ToolException('product_not_found', 404);
-        }
-        $unitPrice = $price ?? (float) $product->fields['products_price'];
-        $name = zen_get_products_name($productsId);
-        $taxRate = $this->orderTaxRate($ordersId, (int) $product->fields['products_tax_class_id']);
-        $this->adjustProductStock($productsId, -$qty);
-        $opId = 0;
-        try {
+        return $this->runInTransaction(function () use ($ordersId, $productsId, $qty, $price): int {
+            global $db;
+            $product = $db->Execute(
+                'SELECT products_id, products_model, products_price, products_tax_class_id
+                   FROM ' . TABLE_PRODUCTS . ' WHERE products_id = ' . (int) $productsId . ' LIMIT 1 FOR UPDATE'
+            );
+            if ($product->EOF) {
+                throw new ToolException('product_not_found', 404);
+            }
+            $unitPrice = $price ?? (float) $product->fields['products_price'];
+            $name = zen_get_products_name($productsId);
+            $taxRate = $this->orderTaxRate($ordersId, (int) $product->fields['products_tax_class_id']);
+            $this->adjustProductStock($productsId, -$qty);
             $db->Execute(
                 'INSERT INTO ' . TABLE_ORDERS_PRODUCTS . '
                     (orders_id, products_id, products_model, products_name, products_price,
@@ -350,14 +350,8 @@ final class OrderService
             );
             $opId = (int) $db->Insert_ID();
             $this->recalculateTotals($ordersId);
-        } catch (\Throwable $e) {
-            if ($opId > 0) {
-                $db->Execute('DELETE FROM ' . TABLE_ORDERS_PRODUCTS . ' WHERE orders_products_id = ' . (int) $opId);
-            }
-            $this->adjustProductStock($productsId, $qty);
-            throw $e;
-        }
-        return $opId;
+            return $opId;
+        });
     }
 
     public function updateLine(int $ordersProductsId, ?float $qty = null, ?float $price = null): void
@@ -366,6 +360,7 @@ final class OrderService
         global $db;
         $sets = [];
         if ($qty !== null) {
+            $this->assertPositiveQuantity($qty);
             $sets[] = 'products_quantity = \'' . $db->prepareInput((string) $qty) . '\'';
         }
         if ($price !== null) {
@@ -375,42 +370,27 @@ final class OrderService
         if ($sets === []) {
             return;
         }
-        $row = $db->Execute(
-            'SELECT orders_id, products_id, products_quantity, products_price, final_price FROM ' . TABLE_ORDERS_PRODUCTS . '
-              WHERE orders_products_id = ' . (int) $ordersProductsId . ' LIMIT 1'
-        );
-        if ($row->EOF) {
-            throw new ToolException('order_line_not_found', 404);
-        }
-        if ($qty !== null) {
-            $this->assertPositiveQuantity($qty);
-            $this->adjustProductStock(
-                (int) $row->fields['products_id'],
-                max(0.0, (float) $row->fields['products_quantity']) - $qty
+        $this->runInTransaction(function () use ($ordersProductsId, $qty, $sets): void {
+            global $db;
+            $row = $db->Execute(
+                'SELECT orders_id, products_id, products_quantity FROM ' . TABLE_ORDERS_PRODUCTS . '
+                  WHERE orders_products_id = ' . (int) $ordersProductsId . ' LIMIT 1 FOR UPDATE'
             );
-        }
-        try {
+            if ($row->EOF) {
+                throw new ToolException('order_line_not_found', 404);
+            }
+            if ($qty !== null) {
+                $this->adjustProductStock(
+                    (int) $row->fields['products_id'],
+                    max(0.0, (float) $row->fields['products_quantity']) - $qty
+                );
+            }
             $db->Execute(
                 'UPDATE ' . TABLE_ORDERS_PRODUCTS . ' SET ' . implode(', ', $sets) .
                 ' WHERE orders_products_id = ' . (int) $ordersProductsId
             );
             $this->recalculateTotals((int) $row->fields['orders_id']);
-        } catch (\Throwable $e) {
-            $db->Execute(
-                'UPDATE ' . TABLE_ORDERS_PRODUCTS . '
-                    SET products_quantity = \'' . $db->prepareInput((string) $row->fields['products_quantity']) . '\',
-                        products_price = \'' . $db->prepareInput((string) $row->fields['products_price']) . '\',
-                        final_price = \'' . $db->prepareInput((string) $row->fields['final_price']) . '\'
-                  WHERE orders_products_id = ' . (int) $ordersProductsId
-            );
-            if ($qty !== null) {
-                $this->adjustProductStock(
-                    (int) $row->fields['products_id'],
-                    $qty - max(0.0, (float) $row->fields['products_quantity'])
-                );
-            }
-            throw $e;
-        }
+        });
     }
 
     /** @return array<string, mixed> */
@@ -428,36 +408,64 @@ final class OrderService
         return $row->fields;
     }
 
-    public function removeLine(int $ordersProductsId): void
+    /** @return array<string, mixed> */
+    public function removeLine(int $ordersProductsId, ?int $expectedOrdersId = null): array
     {
         $this->requireEditOrders();
-        global $db;
-        $row = $db->Execute(
-            'SELECT orders_id, products_id, products_quantity FROM ' . TABLE_ORDERS_PRODUCTS . '
-              WHERE orders_products_id = ' . (int) $ordersProductsId . ' LIMIT 1'
-        );
-        if ($row->EOF) {
-            throw new ToolException('order_line_not_found', 404);
-        }
-        $ordersId = (int) $row->fields['orders_id'];
-        $this->adjustProductStock(
-            (int) $row->fields['products_id'],
-            max(0.0, (float) $row->fields['products_quantity'])
-        );
-        $db->Execute(
-            'DELETE FROM ' . TABLE_ORDERS_PRODUCTS_ATTRIBUTES . '
-              WHERE orders_products_id = ' . (int) $ordersProductsId
-        );
-        $db->Execute(
-            'DELETE FROM ' . TABLE_ORDERS_PRODUCTS . ' WHERE orders_products_id = ' . (int) $ordersProductsId
-        );
-        $this->recalculateTotals($ordersId);
+        return $this->runInTransaction(function () use ($ordersProductsId, $expectedOrdersId): array {
+            global $db;
+            $row = $db->Execute(
+                'SELECT * FROM ' . TABLE_ORDERS_PRODUCTS . '
+                  WHERE orders_products_id = ' . (int) $ordersProductsId . ' LIMIT 1 FOR UPDATE'
+            );
+            if ($row->EOF
+                || ($expectedOrdersId !== null && (int) $row->fields['orders_id'] !== $expectedOrdersId)
+            ) {
+                throw new ToolException('order_line_not_found', 404);
+            }
+            $removedLine = $row->fields;
+            $ordersId = (int) $removedLine['orders_id'];
+            $this->adjustProductStock(
+                (int) $removedLine['products_id'],
+                max(0.0, (float) $removedLine['products_quantity'])
+            );
+            $db->Execute(
+                'DELETE FROM ' . TABLE_ORDERS_PRODUCTS_ATTRIBUTES . '
+                  WHERE orders_products_id = ' . (int) $ordersProductsId
+            );
+            $db->Execute(
+                'DELETE FROM ' . TABLE_ORDERS_PRODUCTS . ' WHERE orders_products_id = ' . (int) $ordersProductsId
+            );
+            $this->recalculateTotals($ordersId);
+            return $removedLine;
+        });
     }
 
     private function assertPositiveQuantity(float $qty): void
     {
         if (!is_finite($qty) || $qty <= 0.0) {
             throw new ToolException('invalid_quantity', 400, ['hint' => 'Quantity must be greater than zero.']);
+        }
+    }
+
+    /** @template T @param callable():T $callback @return T */
+    private function runInTransaction(callable $callback): mixed
+    {
+        if ($this->transactionActive) {
+            return $callback();
+        }
+        global $db;
+        $db->Execute('START TRANSACTION');
+        $this->transactionActive = true;
+        try {
+            $result = $callback();
+            $db->Execute('COMMIT');
+            return $result;
+        } catch (\Throwable $e) {
+            $db->Execute('ROLLBACK');
+            throw $e;
+        } finally {
+            $this->transactionActive = false;
         }
     }
 
@@ -685,8 +693,19 @@ final class OrderService
         $total = $subtotal + $shipping + $tax + $adjustments;
         $currency = (string) ($existingOrder->fields['currency'] ?? '');
         $currencyValue = (float) ($existingOrder->fields['currency_value'] ?? 1);
-        $db->Execute('START TRANSACTION');
-        try {
+        $this->runInTransaction(function () use (
+            $ordersId,
+            $subtotal,
+            $existingTaxRow,
+            $tax,
+            $shippingRow,
+            $shipTitle,
+            $shipping,
+            $total,
+            $currency,
+            $currencyValue
+        ): void {
+            global $db;
             $this->upsertOrderTotal($ordersId, 'ot_subtotal', 'Sub-Total:', $subtotal, 100, $currency, $currencyValue);
             if (!$existingTaxRow->EOF || $tax > 0.0) {
                 $this->upsertOrderTotal($ordersId, 'ot_tax', 'Tax:', $tax, 200, $currency, $currencyValue);
@@ -702,11 +721,7 @@ final class OrderService
                         last_modified = NOW()
                   WHERE orders_id = ' . (int) $ordersId
             );
-            $db->Execute('COMMIT');
-        } catch (\Throwable $e) {
-            $db->Execute('ROLLBACK');
-            throw $e;
-        }
+        });
         return $this->getOrder($ordersId)['totals'];
     }
 

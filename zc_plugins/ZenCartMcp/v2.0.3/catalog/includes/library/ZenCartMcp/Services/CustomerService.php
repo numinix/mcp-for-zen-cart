@@ -12,7 +12,8 @@ final class CustomerService
         global $db;
         $c = $db->Execute(
             'SELECT customers_id, customers_firstname, customers_lastname, customers_email_address,
-                    customers_telephone, customers_newsletter, customers_authorization
+                    customers_telephone, customers_newsletter, customers_authorization,
+                    customers_default_address_id
                FROM ' . TABLE_CUSTOMERS . '
               WHERE customers_id = ' . (int) $customersId . ' LIMIT 1'
         );
@@ -309,6 +310,33 @@ final class CustomerService
     public function deleteAddress(int $addressBookId): void
     {
         global $db;
+        $address = $db->Execute(
+            'SELECT address_book_id, customers_id FROM ' . TABLE_ADDRESS_BOOK . '
+              WHERE address_book_id = ' . (int) $addressBookId . ' LIMIT 1'
+        );
+        if ($address->EOF) {
+            throw new ToolException('address_not_found', 404);
+        }
+        $customersId = (int) $address->fields['customers_id'];
+        $customer = $db->Execute(
+            'SELECT customers_default_address_id FROM ' . TABLE_CUSTOMERS . '
+              WHERE customers_id = ' . (int) $customersId . ' LIMIT 1'
+        );
+        if (!$customer->EOF
+            && (int) $customer->fields['customers_default_address_id'] === $addressBookId
+        ) {
+            $replacement = $db->Execute(
+                'SELECT MIN(address_book_id) AS address_book_id FROM ' . TABLE_ADDRESS_BOOK . '
+                  WHERE customers_id = ' . (int) $customersId . '
+                    AND address_book_id != ' . (int) $addressBookId
+            );
+            $nextAddressId = (int) ($replacement->fields['address_book_id'] ?? 0);
+            $db->Execute(
+                'UPDATE ' . TABLE_CUSTOMERS . '
+                    SET customers_default_address_id = ' . (int) $nextAddressId . '
+                  WHERE customers_id = ' . (int) $customersId
+            );
+        }
         $db->Execute(
             'DELETE FROM ' . TABLE_ADDRESS_BOOK . ' WHERE address_book_id = ' . (int) $addressBookId
         );

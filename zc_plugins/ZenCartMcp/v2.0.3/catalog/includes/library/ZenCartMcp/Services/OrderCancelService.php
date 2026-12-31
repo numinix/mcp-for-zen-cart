@@ -185,14 +185,13 @@ final class OrderCancelService
 
         $lineAmount = 0.0;
         try {
-            $line = $orderService->getOrderLineForOrder($ordersId, $ordersProductsId);
+            $line = $orderService->removeLine($ordersProductsId, $ordersId);
             $lineBase = ((float) $line['final_price'] * (float) $line['products_quantity'])
                 + (float) ($line['onetime_charges'] ?? 0);
             $lineAmount = $lineBase;
             if (function_exists('zen_calculate_tax')) {
                 $lineAmount += zen_calculate_tax($lineBase, (float) $line['products_tax']);
             }
-            $orderService->removeLine($ordersProductsId);
         } catch (ToolException $e) {
             $queued = $cs->enqueue(
                 $ordersId,

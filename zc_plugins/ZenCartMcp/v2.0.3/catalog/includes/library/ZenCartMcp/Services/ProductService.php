@@ -518,6 +518,14 @@ final class ProductService
     public function deleteCategory(int $categoriesId, bool $force = false): void
     {
         global $db;
+        $category = $db->Execute(
+            'SELECT categories_id, parent_id FROM ' . TABLE_CATEGORIES . '
+              WHERE categories_id = ' . (int) $categoriesId . ' LIMIT 1'
+        );
+        if ($category->EOF) {
+            throw new ToolException('category_not_found', 404);
+        }
+        $parentId = (int) $category->fields['parent_id'];
         $count = $db->Execute(
             'SELECT COUNT(*) AS cnt FROM ' . TABLE_PRODUCTS_TO_CATEGORIES . '
               WHERE categories_id = ' . (int) $categoriesId
@@ -546,6 +554,11 @@ final class ProductService
         foreach ($affected as $productsId) {
             $this->refreshProductDerivedFields($productsId);
         }
+        $db->Execute(
+            'UPDATE ' . TABLE_CATEGORIES . '
+                SET parent_id = ' . (int) $parentId . '
+              WHERE parent_id = ' . (int) $categoriesId
+        );
         $db->Execute(
             'DELETE FROM ' . TABLE_CATEGORIES_DESCRIPTION . ' WHERE categories_id = ' . (int) $categoriesId
         );
