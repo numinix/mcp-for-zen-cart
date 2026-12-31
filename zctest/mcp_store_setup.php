@@ -230,8 +230,8 @@ foreach ([700001 => 'one', 700002 => 'two'] as $id => $who) {
         "REPLACE INTO {$table('customers')} (customers_id, customers_firstname, customers_lastname, customers_email_address, customers_telephone, customers_password, customers_default_address_id) VALUES ({$id}, 'Zctest', '{$who}', '{$email}', '555-0100', '', {$id})",
         "REPLACE INTO {$table('customers_info')} (customers_info_id, customers_info_date_account_created) VALUES ({$id}, NOW())",
         "REPLACE INTO {$table('address_book')} (address_book_id, customers_id, entry_firstname, entry_lastname, entry_street_address, entry_postcode, entry_city, entry_country_id) VALUES ({$id}, {$id}, 'Zctest', '{$who}', '1 Test St', '10001', 'Test', 223)",
-        "REPLACE INTO {$table('orders')} (orders_id, customers_id, customers_name, customers_email_address, customers_street_address, customers_city, customers_state, customers_postcode, customers_country, delivery_name, delivery_street_address, delivery_city, delivery_state, delivery_postcode, delivery_country, billing_name, billing_state, billing_country, payment_method, payment_module_code, shipping_method, shipping_module_code, date_purchased, orders_status, currency, currency_value, order_total, order_tax) VALUES ({$id}, {$id}, 'Zctest {$who}', '{$email}', '1 Test St', 'Test', 'NY', '10001', 'United States', 'Zctest {$who}', '1 Test St', 'Test', 'NY', '10001', 'United States', 'Zctest {$who}', 'NY', 'United States', 'Check', 'moneyorder', 'Flat Rate', 'flat', NOW(), 1, 'USD', 1, 10, 0)",
-        "REPLACE INTO {$table('orders_products')} (orders_products_id, orders_id, products_id, products_model, products_name, products_price, final_price, products_tax, products_quantity) VALUES ({$id}, {$id}, 1, 'zctest', 'zctest product {$who}', 10, 10, 0, 1)",
+        "REPLACE INTO {$table('orders')} (orders_id, customers_id, customers_name, customers_email_address, customers_street_address, customers_city, customers_state, customers_postcode, customers_country, delivery_name, delivery_street_address, delivery_city, delivery_state, delivery_postcode, delivery_country, billing_name, billing_state, billing_country, payment_method, payment_module_code, shipping_method, shipping_module_code, shipping_tax_rate, date_purchased, orders_status, currency, currency_value, order_total, order_tax) VALUES ({$id}, {$id}, 'Zctest {$who}', '{$email}', '1 Test St', 'Test', 'NY', '10001', 'United States', 'Zctest {$who}', '1 Test St', 'Test', 'NY', '10001', 'United States', 'Zctest {$who}', 'NY', 'United States', 'Check', 'moneyorder', 'Flat Rate', 'flat', 20, NOW(), 1, 'USD', 1, 12, 2)",
+        "REPLACE INTO {$table('orders_products')} (orders_products_id, orders_id, products_id, products_model, products_name, products_price, final_price, products_tax, products_quantity) VALUES ({$id}, {$id}, 1, 'zctest', 'zctest product {$who}', 10, 10, 10, 1)",
         "DELETE FROM {$table('orders_total')} WHERE orders_id = {$id}",
         "INSERT INTO {$table('orders_total')} (orders_id, title, text, value, class, sort_order) VALUES
           ({$id}, 'Sub-Total:', '\$10.00', 10, 'ot_subtotal', 100),
@@ -239,8 +239,9 @@ foreach ([700001 => 'one', 700002 => 'two'] as $id => $who) {
           ({$id}, 'Gift Certificate:', '-\$3.00', 3, 'ot_gv', 160),
           ({$id}, 'Group Discount:', '-\$1.00', 1, 'ot_group_pricing', 170),
           ({$id}, 'Low Order Fee:', '\$1.00', 1, 'ot_loworderfee', 180),
+          ({$id}, 'Tax:', '\$2.00', 2, 'ot_tax', 190),
           ({$id}, 'Flat Rate:', '\$5.00', 5, 'ot_shipping', 200),
-          ({$id}, 'Total:', '\$10.00', 10, 'ot_total', 999)",
+          ({$id}, 'Total:', '\$12.00', 12, 'ot_total', 999)",
         "DELETE FROM {$table('orders_status_history')} WHERE orders_id = {$id}",
         "INSERT INTO {$table('orders_status_history')} (orders_id, orders_status_id, date_added, customer_notified, comments) VALUES ({$id}, 1, NOW(), 1, 'zctest placed')",
     ];
@@ -251,7 +252,8 @@ foreach ([700001 => 'one', 700002 => 'two'] as $id => $who) {
         }
     }
 }
-$db->query("UPDATE {$table('products')} SET products_quantity = 50, master_categories_id = 1 WHERE products_id = 1");
+$db->query("UPDATE {$table('products')} SET products_quantity = 50, master_categories_id = 2 WHERE products_id = 1");
+$db->query("INSERT IGNORE INTO {$table('products_to_categories')} (products_id, categories_id) VALUES (1, 1), (1, 2)");
 
 // Zen Cart 2.x fixtures intentionally rename the admin directory. Seed only
 // the extension-registered Edit Orders entry point there so order.get proves

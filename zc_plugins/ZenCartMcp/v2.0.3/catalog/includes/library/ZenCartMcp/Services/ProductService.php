@@ -380,7 +380,7 @@ final class ProductService
                  VALUES (' . (int) $productsId . ', ' . (int) $categoriesId . ')'
             );
         }
-        $this->refreshProductDerivedFields($productsId, $categoriesId);
+        $this->refreshProductDerivedFields($productsId);
     }
 
     public function unassignCategory(int $productsId, int $categoriesId): void
@@ -397,12 +397,29 @@ final class ProductService
     {
         global $db;
         if ($masterCategoryId === null) {
-            $row = $db->Execute(
-                'SELECT categories_id FROM ' . TABLE_PRODUCTS_TO_CATEGORIES . '
-                  WHERE products_id = ' . (int) $productsId . '
-                  ORDER BY categories_id LIMIT 1'
+            $current = $db->Execute(
+                'SELECT master_categories_id FROM ' . TABLE_PRODUCTS . '
+                  WHERE products_id = ' . (int) $productsId . ' LIMIT 1'
             );
-            $masterCategoryId = $row->EOF ? 0 : (int) $row->fields['categories_id'];
+            $masterCategoryId = $current->EOF ? 0 : (int) $current->fields['master_categories_id'];
+            if ($masterCategoryId > 0) {
+                $linked = $db->Execute(
+                    'SELECT categories_id FROM ' . TABLE_PRODUCTS_TO_CATEGORIES . '
+                      WHERE products_id = ' . (int) $productsId . '
+                        AND categories_id = ' . (int) $masterCategoryId . ' LIMIT 1'
+                );
+                if ($linked->EOF) {
+                    $masterCategoryId = 0;
+                }
+            }
+            if ($masterCategoryId === 0) {
+                $row = $db->Execute(
+                    'SELECT categories_id FROM ' . TABLE_PRODUCTS_TO_CATEGORIES . '
+                      WHERE products_id = ' . (int) $productsId . '
+                      ORDER BY categories_id LIMIT 1'
+                );
+                $masterCategoryId = $row->EOF ? 0 : (int) $row->fields['categories_id'];
+            }
         }
         if (function_exists('zen_set_product_master_categories_id')) {
             zen_set_product_master_categories_id($productsId, $masterCategoryId);

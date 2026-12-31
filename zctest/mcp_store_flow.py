@@ -172,7 +172,7 @@ with sync_playwright() as p:
 
     # Tools with real answers.
     order = result(call(tokens["operator"], "order.get", {"orders_id": 700001}))
-    check(str(order.get("order", {}).get("customers_id")) == "700001" and [p["products_name"] for p in order.get("products", [])] == ["zctest product one"] and len(order.get("totals", [])) == 7, "operator: order.get returns the order", order)
+    check(str(order.get("order", {}).get("customers_id")) == "700001" and [p["products_name"] for p in order.get("products", [])] == ["zctest product one"] and len(order.get("totals", [])) == 8, "operator: order.get returns the order", order)
     check(order.get("edit_orders_available") is True, "operator: order.get discovers an extension-registered Edit Orders entry point in the renamed admin directory", order)
     check(result(call(tokens["operator"], "order.get", {"orders_id": 799999})).get("error") == "order_not_found", "operator: an unknown order is not found")
     found_orders = result(call(tokens["operator"], "order.search", {"email": "zctest-mcp-two@example.com"})).get("orders", [])
@@ -245,7 +245,10 @@ with sync_playwright() as p:
     # and a preview confirm token binds exactly to the same pricing final state.
     recalculated = result(call(tokens["admin"], "order.totals.recalculate", {"orders_id": 700001})).get("totals", [])
     total_rows = [row for row in recalculated if row.get("class") == "ot_total"]
-    check(len(total_rows) == 1 and abs(float(total_rows[0]["value"]) - 10.0) < 0.001, "recalculate subtracts coupon rows and adds fee rows", recalculated)
+    check(len(total_rows) == 1 and abs(float(total_rows[0]["value"]) - 12.0) < 0.001, "recalculate subtracts coupon rows, adds fee rows and preserves recorded shipping tax", recalculated)
+    recalculated_again = result(call(tokens["admin"], "order.totals.recalculate", {"orders_id": 700001})).get("totals", [])
+    total_rows = [row for row in recalculated_again if row.get("class") == "ot_total"]
+    check(len(total_rows) == 1 and abs(float(total_rows[0]["value"]) - 12.0) < 0.001, "recalculate is stable on an already-correct total", recalculated_again)
     preview_args = {"products_id": 1, "price": 10, "special_price": 1}
     preview = result(call(tokens["admin"], "product.preview", preview_args))
     confirm_token = preview.get("confirm_token")
@@ -255,7 +258,7 @@ with sync_playwright() as p:
     updated = result(call(tokens["admin"], "product.pricing.update", preview_args | {"confirm_token": confirm_token}))
     check(updated.get("ok") is True, "the matching pricing confirmation token is accepted", updated)
     updated_product = result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {})
-    check(str(updated_product.get("master_categories_id")) != "" and float(updated_product.get("products_price_sorter", -1)) >= 0, "product pricing keeps derived fields valid", updated_product)
+    check(str(updated_product.get("master_categories_id")) == "2" and float(updated_product.get("products_price_sorter", -1)) >= 0, "product pricing keeps derived fields valid", updated_product)
 
     # Order email and status paths validate real records and use Zen Cart mail.
     resent = result(call(tokens["chatbot"], "order.confirmation.resend", {"orders_id": 700001, "customers_id": 700001}, headers=chatbot_one))
@@ -272,6 +275,10 @@ with sync_playwright() as p:
     # Order-line changes go through the detected editable-order path and stock
     # is decremented and restored, never applied to another customer's order.
     before_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
+    too_many = call(tokens["admin"], "order.line.add", {"orders_id": 700001, "products_id": 1, "quantity": int(before_qty) + 1, "price": 1})
+    check(refused(too_many), "order.line.add rejects insufficient stock", too_many)
+    unchanged_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
+    check(unchanged_qty == before_qty, "insufficient-stock order line leaves stock unchanged", {"before": before_qty, "after": unchanged_qty})
     added_line = result(call(tokens["admin"], "order.line.add", {"orders_id": 700001, "products_id": 1, "quantity": 1, "price": 1}))
     added_id = int(added_line.get("orders_products_id") or 0)
     check(added_id > 0, "order.line.add finds the Edit Orders path", added_line)

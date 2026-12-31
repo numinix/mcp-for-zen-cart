@@ -327,26 +327,35 @@ final class OrderService
         $unitPrice = $price ?? (float) $product->fields['products_price'];
         $name = zen_get_products_name($productsId);
         $taxRate = $this->orderTaxRate($ordersId, (int) $product->fields['products_tax_class_id']);
-        $db->Execute(
-            'INSERT INTO ' . TABLE_ORDERS_PRODUCTS . '
-                (orders_id, products_id, products_model, products_name, products_price,
-                 final_price, products_tax, products_quantity, onetime_charges, product_is_free)
-             VALUES (
-                ' . (int) $ordersId . ',
-                ' . (int) $productsId . ',
-                \'' . $db->prepareInput((string) $product->fields['products_model']) . '\',
-                \'' . $db->prepareInput((string) $name) . '\',
-                \'' . $db->prepareInput((string) $unitPrice) . '\',
-                \'' . $db->prepareInput((string) $unitPrice) . '\',
-                \'' . $db->prepareInput((string) $taxRate) . '\',
-                \'' . $db->prepareInput((string) $qty) . '\',
-                0,
-                0
-             )'
-        );
-        $opId = (int) $db->Insert_ID();
         $this->adjustProductStock($productsId, -$qty);
-        $this->recalculateTotals($ordersId);
+        $opId = 0;
+        try {
+            $db->Execute(
+                'INSERT INTO ' . TABLE_ORDERS_PRODUCTS . '
+                    (orders_id, products_id, products_model, products_name, products_price,
+                     final_price, products_tax, products_quantity, onetime_charges, product_is_free)
+                 VALUES (
+                    ' . (int) $ordersId . ',
+                    ' . (int) $productsId . ',
+                    \'' . $db->prepareInput((string) $product->fields['products_model']) . '\',
+                    \'' . $db->prepareInput((string) $name) . '\',
+                    \'' . $db->prepareInput((string) $unitPrice) . '\',
+                    \'' . $db->prepareInput((string) $unitPrice) . '\',
+                    \'' . $db->prepareInput((string) $taxRate) . '\',
+                    \'' . $db->prepareInput((string) $qty) . '\',
+                    0,
+                    0
+                 )'
+            );
+            $opId = (int) $db->Insert_ID();
+            $this->recalculateTotals($ordersId);
+        } catch (\Throwable $e) {
+            if ($opId > 0) {
+                $db->Execute('DELETE FROM ' . TABLE_ORDERS_PRODUCTS . ' WHERE orders_products_id = ' . (int) $opId);
+            }
+            $this->adjustProductStock($productsId, $qty);
+            throw $e;
+        }
         return $opId;
     }
 
@@ -366,20 +375,34 @@ final class OrderService
             return;
         }
         $row = $db->Execute(
-            'SELECT orders_id, products_id, products_quantity FROM ' . TABLE_ORDERS_PRODUCTS . '
+            'SELECT orders_id, products_id, products_quantity, products_price, final_price FROM ' . TABLE_ORDERS_PRODUCTS . '
               WHERE orders_products_id = ' . (int) $ordersProductsId . ' LIMIT 1'
         );
         if ($row->EOF) {
             throw new ToolException('order_line_not_found', 404);
         }
-        $db->Execute(
-            'UPDATE ' . TABLE_ORDERS_PRODUCTS . ' SET ' . implode(', ', $sets) .
-            ' WHERE orders_products_id = ' . (int) $ordersProductsId
-        );
         if ($qty !== null) {
             $this->adjustProductStock((int) $row->fields['products_id'], (float) $row->fields['products_quantity'] - $qty);
         }
-        $this->recalculateTotals((int) $row->fields['orders_id']);
+        try {
+            $db->Execute(
+                'UPDATE ' . TABLE_ORDERS_PRODUCTS . ' SET ' . implode(', ', $sets) .
+                ' WHERE orders_products_id = ' . (int) $ordersProductsId
+            );
+            $this->recalculateTotals((int) $row->fields['orders_id']);
+        } catch (\Throwable $e) {
+            $db->Execute(
+                'UPDATE ' . TABLE_ORDERS_PRODUCTS . '
+                    SET products_quantity = \'' . $db->prepareInput((string) $row->fields['products_quantity']) . '\',
+                        products_price = \'' . $db->prepareInput((string) $row->fields['products_price']) . '\',
+                        final_price = \'' . $db->prepareInput((string) $row->fields['final_price']) . '\'
+                  WHERE orders_products_id = ' . (int) $ordersProductsId
+            );
+            if ($qty !== null) {
+                $this->adjustProductStock((int) $row->fields['products_id'], $qty - (float) $row->fields['products_quantity']);
+            }
+            throw $e;
+        }
     }
 
     /** @return array<string, mixed> */
@@ -433,12 +456,27 @@ final class OrderService
         $baseProductsId = function_exists('zen_get_prid') ? (int) zen_get_prid($productsId) : $productsId;
         $db->Execute(
             'UPDATE ' . TABLE_PRODUCTS . '
-                SET products_quantity = GREATEST(products_quantity + ' . $db->prepareInput((string) $delta) . ', 0)
-              WHERE products_id = ' . (int) $baseProductsId
+                SET products_quantity = products_quantity + ' . $db->prepareInput((string) $delta) . '
+              WHERE products_id = ' . (int) $baseProductsId . '
+                AND (' . $db->prepareInput((string) $delta) . ' >= 0
+                     OR products_quantity + ' . $db->prepareInput((string) $delta) . ' >= 0)'
         );
+        if ($db->affectedRows() < 1) {
+            $exists = $db->Execute(
+                'SELECT products_quantity FROM ' . TABLE_PRODUCTS . '
+                  WHERE products_id = ' . (int) $baseProductsId . ' LIMIT 1'
+            );
+            if ($exists->EOF) {
+                throw new ToolException('product_not_found', 404);
+            }
+            throw new ToolException('insufficient_stock', 409, [
+                'products_id' => $baseProductsId,
+                'available' => (float) $exists->fields['products_quantity'],
+            ]);
+        }
     }
 
-    private function orderTaxRate(int $ordersId, int $taxClassId): float
+    private function orderTaxRate(int $ordersId, int $taxClassId, ?string $taxBasis = null): float
     {
         if ($taxClassId <= 0 || !function_exists('zen_get_tax_rate')) {
             return 0.0;
@@ -455,7 +493,7 @@ final class OrderService
         $billingCountryId = $this->resolveCountryId((string) $order->fields['billing_country']);
         $deliveryZoneId = $this->resolveZoneId((string) $order->fields['delivery_state'], $deliveryCountryId);
         $billingZoneId = $this->resolveZoneId((string) $order->fields['billing_state'], $billingCountryId);
-        $basis = defined('STORE_PRODUCT_TAX_BASIS') ? STORE_PRODUCT_TAX_BASIS : 'Shipping';
+        $basis = $taxBasis ?? (defined('STORE_PRODUCT_TAX_BASIS') ? STORE_PRODUCT_TAX_BASIS : 'Shipping');
         if ($basis === 'Store'
             && ($deliveryZoneId === (int) STORE_ZONE || $billingZoneId === (int) STORE_ZONE)
         ) {
@@ -470,6 +508,30 @@ final class OrderService
             $zoneId = $billing ? $billingZoneId : $deliveryZoneId;
         }
         return (float) zen_get_tax_rate($taxClassId, $countryId, $zoneId);
+    }
+
+    private function shippingModuleTaxRate(int $ordersId, string $moduleCode): float
+    {
+        global $db;
+        $module = strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', $moduleCode));
+        if ($module === '') {
+            return 0.0;
+        }
+        $prefix = 'MODULE_SHIPPING_' . $module;
+        $row = $db->Execute(
+            'SELECT configuration_key, configuration_value FROM ' . TABLE_CONFIGURATION . "
+              WHERE configuration_key IN ('" . $prefix . "_TAX_CLASS', '" . $prefix . "_TAX_BASIS')"
+        );
+        $settings = [];
+        while (!$row->EOF) {
+            $settings[(string) $row->fields['configuration_key']] = (string) $row->fields['configuration_value'];
+            $row->MoveNext();
+        }
+        $taxClass = (int) ($settings[$prefix . '_TAX_CLASS'] ?? 0);
+        if ($taxClass <= 0) {
+            return 0.0;
+        }
+        return $this->orderTaxRate($ordersId, $taxClass, (string) ($settings[$prefix . '_TAX_BASIS'] ?? 'Shipping'));
     }
 
     private function resolveCountryId(string $country): int
@@ -539,15 +601,11 @@ final class OrderService
             'SELECT value FROM ' . TABLE_ORDERS_TOTAL . '
               WHERE orders_id = ' . (int) $ordersId . ' AND class = \'ot_tax\' LIMIT 1'
         );
-        $existingSubtotalRow = $db->Execute(
-            'SELECT value FROM ' . TABLE_ORDERS_TOTAL . '
-              WHERE orders_id = ' . (int) $ordersId . ' AND class = \'ot_subtotal\' LIMIT 1'
-        );
-        $existingTax = $existingTaxRow->EOF ? 0.0 : (float) $existingTaxRow->fields['value'];
-        $existingSubtotal = $existingSubtotalRow->EOF ? $subtotal : (float) $existingSubtotalRow->fields['value'];
-        $existingTaxableBase = $existingSubtotal + $shipping;
-        $shippingTax = $existingTaxableBase > 0 && $shipping > 0
-            ? min($existingTax, $existingTax * ($shipping / $existingTaxableBase))
+        $shippingTaxRate = array_key_exists('shipping_tax_rate', $order->info)
+            ? (float) ($order->info['shipping_tax_rate'] ?? 0)
+            : $this->shippingModuleTaxRate($ordersId, (string) ($order->info['shipping_module_code'] ?? ''));
+        $shippingTax = $shipping > 0 && $shippingTaxRate > 0 && function_exists('zen_calculate_tax')
+            ? zen_calculate_tax($shipping, $shippingTaxRate)
             : 0.0;
         $tax = $productTax + $shippingTax;
 
