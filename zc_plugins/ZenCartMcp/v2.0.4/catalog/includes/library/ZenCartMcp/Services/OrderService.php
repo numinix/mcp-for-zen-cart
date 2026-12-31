@@ -230,7 +230,7 @@ final class OrderService
         );
     }
 
-    public function setStatus(int $ordersId, int $statusId, ?string $comment = null, bool $notify = false): array
+    public function setStatus(int $ordersId, int $statusId, ?string $comment = null, bool $notify = false, bool $force = false): array
     {
         global $db;
         $order = $db->Execute(
@@ -247,7 +247,7 @@ final class OrderService
         if ($status->EOF) {
             throw new ToolException('orders_status_not_found', 404);
         }
-        if (in_array((int) $order->fields['orders_status'], $this->nonEditableStatusIds(), true)) {
+        if (!$force && in_array((int) $order->fields['orders_status'], $this->nonEditableStatusIds(), true)) {
             throw new ToolException('order_locked', 409, ['orders_id' => $ordersId]);
         }
 
