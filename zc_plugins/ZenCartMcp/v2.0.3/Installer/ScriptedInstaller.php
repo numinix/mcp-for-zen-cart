@@ -100,6 +100,7 @@ class ScriptedInstaller extends ScriptedInstallBase
         $this->ensureEmailVerificationTemplate();
         $this->ensureEndpointFiles();
         $this->ensureStatusApiFiles();
+        $this->alignPluginContribId();
 
         return true;
     }
@@ -127,6 +128,7 @@ class ScriptedInstaller extends ScriptedInstallBase
         $this->ensureEmailVerificationTemplate();
         $this->ensureEndpointFiles();
         $this->ensureStatusApiFiles();
+        $this->alignPluginContribId();
         return true;
     }
 
@@ -142,6 +144,12 @@ class ScriptedInstaller extends ScriptedInstallBase
             zen_deregister_admin_pages('zenCartMcpImprovements');
         }
         return true;
+    }
+
+    private function alignPluginContribId(): void
+    {
+        $contribId = function_exists('zen_get_zcversion') && version_compare(preg_replace('/[^0-9.]/', '', (string) zen_get_zcversion()), '2.1.0', '<') ? 0 : 3106;
+        $this->dbConn->Execute("UPDATE " . TABLE_PLUGIN_CONTROL . " SET zc_contrib_id = {$contribId} WHERE unique_key = 'ZenCartMcp'");
     }
 
     private function ensureGroup(): int
