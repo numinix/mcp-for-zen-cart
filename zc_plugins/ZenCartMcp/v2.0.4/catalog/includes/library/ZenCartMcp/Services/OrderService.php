@@ -699,6 +699,10 @@ final class OrderService
         $shippingTax = $shipping > 0 && $shippingTaxRate > 0 && function_exists('zen_calculate_tax')
             ? zen_calculate_tax($shipping, $shippingTaxRate)
             : 0.0;
+        if ($this->couponType($ordersId) === 'S' && $shipping > 0.0) {
+            $coupon = abs($this->orderTotalClassSum($ordersId, ['ot_coupon']));
+            $shippingTax -= $this->includedTax(min($coupon, $shipping), $shippingTaxRate);
+        }
         $tax = $productTax + $shippingTax;
         $feeTax = $this->lowOrderFeeTax($ordersId);
         $tax += $feeTax;
@@ -1043,7 +1047,7 @@ final class OrderService
         $couponMode = defined('MODULE_ORDER_TOTAL_COUPON_CALC_TAX')
             ? (string) MODULE_ORDER_TOTAL_COUPON_CALC_TAX
             : 'Standard';
-        if ($couponMode === 'Standard') {
+        if ($couponMode === 'Standard' && $this->couponType($ordersId) !== 'S') {
             $coupon = abs($this->orderTotalClassSum($ordersId, ['ot_coupon']));
             $eligible = $this->couponEligibleBase($ordersId, $products);
             if ($coupon > 0.0 && $eligible['amount'] > 0.0) {
@@ -1052,6 +1056,32 @@ final class OrderService
             }
         }
         return $adjustment;
+    }
+
+    /**
+     * Coupon type from the order's coupon code. S is free shipping and must
+     * not reduce product tax. An unknown coupon is treated as a product coupon.
+     */
+    private function couponType(int $ordersId): string
+    {
+        global $db;
+        if (!defined('TABLE_COUPONS') || !$this->columnExists(TABLE_ORDERS, 'coupon_code')) {
+            return '';
+        }
+        $order = $db->Execute(
+            'SELECT coupon_code FROM ' . TABLE_ORDERS . ' WHERE orders_id = ' . (int) $ordersId . ' LIMIT 1'
+        );
+        if ($order->EOF) {
+            return '';
+        }
+        $code = $db->prepareInput((string) $order->fields['coupon_code']);
+        if ($code === '') {
+            return '';
+        }
+        $coupon = $db->Execute(
+            "SELECT coupon_type FROM " . TABLE_COUPONS . " WHERE coupon_code = '{$code}' LIMIT 1"
+        );
+        return $coupon->EOF ? '' : (string) $coupon->fields['coupon_type'];
     }
 
     /**
