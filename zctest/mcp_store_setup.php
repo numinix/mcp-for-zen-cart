@@ -19,9 +19,14 @@ $db = new mysqli(DB_SERVER, DB_SERVER_USERNAME, DB_SERVER_PASSWORD, DB_DATABASE)
 $db->query("SET SESSION sql_mode = ''");
 $table = static fn (string $name): string => DB_PREFIX . $name;
 
-$row = $db->query("SELECT version, status FROM {$table('plugin_control')} WHERE unique_key = 'ZenCartMcp'")->fetch_assoc();
+$row = $db->query("SELECT version, status, zc_contrib_id FROM {$table('plugin_control')} WHERE unique_key = 'ZenCartMcp'")->fetch_assoc();
 if ((int) ($row['status'] ?? 0) !== 1) {
     fwrite(STDERR, "MCP for Zen Cart is not installed\n");
+    exit(1);
+}
+$expectedPluginId = version_compare((string) ($context['zen_cart_version'] ?? ''), '2.1.0', '>=') ? 3106 : 0;
+if ((int) ($row['zc_contrib_id'] ?? -1) !== $expectedPluginId) {
+    fwrite(STDERR, "installed plugin ID does not match this Zen Cart core\n");
     exit(1);
 }
 foreach (['zen_cart_mcp.php', 'numinix_mcp.php'] as $endpointFile) {

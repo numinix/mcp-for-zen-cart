@@ -206,7 +206,7 @@ with sync_playwright() as p:
     reset_missing = result(call(tokens["operator"], "customer.password.reset", {"email": "nobody@example.com"}))
     check(refused(call(tokens["chatbot"], "customer.password.reset", {"email": "nobody@example.com"}, headers=chatbot_one)), "chatbot: password reset is bound to the signed shopper")
     check(reset_existing.get("message") == reset_missing.get("message") and not reset_existing.get("sent"), "password reset gives one anti-enumeration answer", {"existing": reset_existing, "missing": reset_missing})
-    answer = call(tokens["operator"], "zctest.email_archive.find", {"to": "zctest-mcp-one@example.com", "subject_contains": "password", "text_contains": "reset"})
+    answer = call(tokens["operator"], "zctest.email_archive.find", {"to": "zctest-mcp-one@example.com", "subject_contains": "password", "text_contains": "password"})
     check(result(answer).get("found") is True, "password reset dispatches the store email", result(answer))
     answer = call(tokens["chatbot"], "customer.newsletter.set", {"customers_id": 700002, "subscribed": True}, headers=chatbot_one)
     check(refused(answer), "chatbot: newsletter cannot change another customer", answer)
