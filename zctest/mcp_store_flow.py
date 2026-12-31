@@ -274,6 +274,19 @@ with sync_playwright() as p:
     archived_status = result(call(tokens["operator"], "zctest.email_archive.find", {"to": "zctest-mcp-one@example.com", "subject_contains": "Order", "text_contains": "zctest customer notice"}))
     check(archived_status.get("found") is True, "customer notification sends an order email", archived_status)
 
+    # Temporary-password confirmations are bound to the intended password hash,
+    # without echoing the password back in the preview payload.
+    missing_temp_preview = call(tokens["admin"], "order.preview", {"action": "customer.password.temp", "payload": {"customers_id": 700001}})
+    check(refused(missing_temp_preview), "temporary-password preview requires the intended password", missing_temp_preview)
+    temp_password = "zctest-temporary-password"
+    temp_preview = result(call(tokens["admin"], "order.preview", {"action": "customer.password.temp", "payload": {"customers_id": 700001, "temp_password": temp_password}}))
+    temp_confirm = temp_preview.get("confirm_token")
+    check(bool(temp_confirm) and temp_preview.get("payload", {}).get("temp_password_hash") == hashlib.sha256(temp_password.encode()).hexdigest() and "temp_password" not in temp_preview.get("payload", {}), "temporary-password preview mints a normalized confirmation token", temp_preview)
+    wrong_temp = call(tokens["admin"], "customer.password.temp", {"customers_id": 700001, "temp_password": "wrong-password", "confirm_token": temp_confirm})
+    check(refused(wrong_temp), "temporary-password confirmation rejects a different password", wrong_temp)
+    confirmed_temp = result(call(tokens["admin"], "customer.password.temp", {"customers_id": 700001, "temp_password": temp_password, "confirm_token": temp_confirm}))
+    check(confirmed_temp.get("ok") is True, "temporary-password confirmation accepts the matching password", confirmed_temp)
+
     # Order-line changes go through the detected editable-order path and stock
     # is decremented and restored, never applied to another customer's order.
     before_qty = float(result(call(tokens["operator"], "product.get", {"products_id": 1})).get("product", {}).get("products_quantity", 0))
@@ -355,11 +368,33 @@ with sync_playwright() as p:
     answer = requests.get(BASE + ".well-known/mcp.json", auth=BASIC, timeout=60, verify=False)
     discovery = answer.json() if answer.status_code == 200 else {}
     check(ENDPOINT in answer.text.replace("\\/", "/") and discovery.get("other_plugin", {}).get("endpoint") == "https://example.test/mcp", "public: discovery merges MCP data with another plugin", (answer.status_code, answer.text[:300]))
-    submit("save_settings", save | {"dry_run": "true"})
+
+    # A configured custom endpoint filename is MCP-owned discovery data too:
+    # repeated writes replace it rather than appending duplicates, and disabling
+    # public discovery removes it while preserving foreign plugin data.
+    custom_endpoint = BASE + "zctest_custom_mcp.php"
+    endpoint_config = result(call(tokens["admin"], "zctest.config.set", {"key": "ZEN_CART_MCP_ENDPOINT_PATH", "value": "zctest_custom_mcp.php"}))
+    check(endpoint_config.get("ok") is True, "fixture can configure a custom endpoint filename", endpoint_config)
+    submit("save_settings", save | {"public_enabled": "true"})
+    answer = requests.get(BASE + ".well-known/mcp.json", auth=BASIC, timeout=60, verify=False)
+    discovery = answer.json() if answer.status_code == 200 else {}
+    endpoint_urls = [endpoint.get("url") for endpoint in discovery.get("endpoints", []) if isinstance(endpoint, dict)]
+    check(custom_endpoint in endpoint_urls and ENDPOINT not in endpoint_urls and discovery.get("other_plugin", {}).get("endpoint") == "https://example.test/mcp", "public: discovery recognizes the configured endpoint as MCP-owned", (answer.status_code, endpoint_urls))
+    submit("save_settings", save | {"public_enabled": "true"})
+    answer = requests.get(BASE + ".well-known/mcp.json", auth=BASIC, timeout=60, verify=False)
+    discovery = answer.json() if answer.status_code == 200 else {}
+    endpoint_urls = [endpoint.get("url") for endpoint in discovery.get("endpoints", []) if isinstance(endpoint, dict)]
+    check(endpoint_urls.count(custom_endpoint) == 1, "public: repeated discovery writes do not duplicate a custom endpoint", endpoint_urls)
+
+    submit("save_settings", save)
     check(rpc(None, "tools/list")["http"] == 401, "public off: a token is needed again")
     answer = requests.get(BASE + ".well-known/mcp.json", auth=BASIC, timeout=60, verify=False)
     discovery = answer.json() if answer.status_code == 200 else {}
-    check(answer.status_code == 200 and discovery.get("other_plugin", {}).get("endpoint") == "https://example.test/mcp" and ENDPOINT not in answer.text.replace("\\/", "/"), "public off: MCP discovery is removed without deleting another plugin", (answer.status_code, answer.text[:300]))
+    discovery_text = answer.text.replace("\\/", "/")
+    check(answer.status_code == 200 and discovery.get("other_plugin", {}).get("endpoint") == "https://example.test/mcp" and ENDPOINT not in discovery_text and custom_endpoint not in discovery_text, "public off: MCP discovery is removed without deleting another plugin", (answer.status_code, answer.text[:300]))
+    endpoint_config = result(call(tokens["admin"], "zctest.config.set", {"key": "ZEN_CART_MCP_ENDPOINT_PATH", "value": "zen_cart_mcp.php"}))
+    check(endpoint_config.get("ok") is True, "fixture restores the default endpoint filename", endpoint_config)
+    submit("save_settings", save | {"dry_run": "true"})
     before = len(history())
     call(tokens["operator"], "order.comment.add", {"orders_id": 700001, "comment": "zctest store dry run"})
     check(len(history()) == before, "the store's dry-run setting stops changes")

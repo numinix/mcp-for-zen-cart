@@ -433,6 +433,15 @@ final class OrderPreviewTool extends AbstractTool
         $action = (string) $args['action'];
         $payload = is_array($args['payload'] ?? null) ? $args['payload'] : [];
         $confirmToken = null;
+        if ($action === 'customer.password.temp') {
+            if ((int) ($payload['customers_id'] ?? 0) <= 0 || !isset($payload['temp_password']) || (string) $payload['temp_password'] === '') {
+                throw new ToolException('customer_password_temp_payload_required', 400);
+            }
+            $payload = [
+                'customers_id' => (int) $payload['customers_id'],
+                'temp_password_hash' => hash('sha256', (string) $payload['temp_password']),
+            ];
+        }
         if (in_array($action, ['order.line.remove', 'customer.address.delete', 'category.delete', 'customer.password.temp'], true)) {
             $confirmToken = $ctx->confirm->mint($action, $payload, $ctx->tokenPrefix());
         }

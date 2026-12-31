@@ -61,6 +61,7 @@ foreach ([
     'ZEN_CART_MCP_CANCEL_MODE' => 'cancel_refund_auto',
     'ZEN_CART_MCP_CANCEL_REFUND_PENDING_STATUS_ID' => '2',
     'ZEN_CART_MCP_CANCEL_CANCELLED_STATUS_ID' => '4',
+    'ZEN_CART_MCP_ALLOW_TEMP_PASSWORD' => 'true',
     'EMAIL_ARCHIVE' => 'true',
 ] as $configKey => $configValue) {
     $db->query("UPDATE {$table('configuration')} SET configuration_value = '{$configValue}' WHERE configuration_key = '{$configKey}'");
@@ -163,6 +164,34 @@ class ZctestEmailArchiveTool implements Tool
     }
 }
 
+class ZctestConfigTool implements Tool
+{
+    public function name(): string { return 'zctest.config.set'; }
+    public function description(): string { return 'Sets one allowlisted fixture configuration value.'; }
+    public function requiredScope(): string { return 'admin'; }
+    public function isMutating(): bool { return true; }
+    public function inputSchema(): array
+    {
+        return ['type' => 'object', 'properties' => ['key' => ['type' => 'string'], 'value' => ['type' => 'string']], 'required' => ['key', 'value']];
+    }
+    public function execute(ToolContext $ctx, array $args): array
+    {
+        $ctx->requireMutationAllowed();
+        if ($ctx->dryRun) {
+            return ['dry_run' => true];
+        }
+        $key = (string) ($args['key'] ?? '');
+        if ($key !== 'ZEN_CART_MCP_ENDPOINT_PATH') {
+            throw new \ZenCartMcp\ToolException('config_key_not_allowlisted', 400);
+        }
+        global $db;
+        $db->Execute(
+            "UPDATE " . TABLE_CONFIGURATION . " SET configuration_value = '" . $db->prepareInput((string) $args['value']) . "' WHERE configuration_key = '" . $db->prepareInput($key) . "'"
+        );
+        return ['ok' => true];
+    }
+}
+
 class zcObserverZctestMcp extends AbstractExtensionObserver
 {
     public function __construct()
@@ -179,7 +208,7 @@ class zcObserverZctestMcp extends AbstractExtensionObserver
         }
     }
 
-    protected function tools(): array { return [new ZctestStaffTool(), new ZctestShopperTool(), new ZctestEmailArchiveTool()]; }
+    protected function tools(): array { return [new ZctestStaffTool(), new ZctestShopperTool(), new ZctestEmailArchiveTool(), new ZctestConfigTool()]; }
 }
 PHP);
 

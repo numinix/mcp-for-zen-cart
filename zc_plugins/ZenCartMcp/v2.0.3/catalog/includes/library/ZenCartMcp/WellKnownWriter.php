@@ -226,10 +226,16 @@ HTACCESS;
 
     private static function isOurEndpointUrl(string $url): bool
     {
-        return str_ends_with($url, '/zen_cart_mcp.php')
-            || str_ends_with($url, 'zen_cart_mcp.php')
-            || str_ends_with($url, '/numinix_mcp.php')
-            || str_ends_with($url, 'numinix_mcp.php');
+        $path = parse_url($url, PHP_URL_PATH);
+        $filename = basename(is_string($path) && $path !== '' ? $path : $url);
+        $ourFilenames = ['zen_cart_mcp.php', 'numinix_mcp.php'];
+        if (defined('ZEN_CART_MCP_ENDPOINT_PATH')) {
+            $configured = basename(ltrim((string) ZEN_CART_MCP_ENDPOINT_PATH, '/'));
+            if ($configured !== '' && !in_array($configured, $ourFilenames, true)) {
+                $ourFilenames[] = $configured;
+            }
+        }
+        return in_array($filename, $ourFilenames, true);
     }
 
     /** @return list<string> */
