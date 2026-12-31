@@ -678,11 +678,8 @@ final class OrderService
         // A coupon reduces the tax base only when the coupon module is set to
         // Standard. Credit Note and None leave the recorded tax alone. A
         // low-order fee is taxed from its own tax class, never the products' rate.
-        if ($subtotal > 0.0 && function_exists('zen_calculate_tax')) {
-            $productTax += zen_calculate_tax(
-                $this->discountAdjustment($ordersId),
-                ($productTax / $subtotal) * 100
-            );
+        if (function_exists('zen_calculate_tax')) {
+            $productTax += $this->discountTaxAdjustment($ordersId, $order->products, $productTax, $subtotal);
             $productTax += $this->lowOrderFeeTax($ordersId);
         }
 
@@ -1017,22 +1014,157 @@ final class OrderService
      * through unchanged.
      */
     /**
-     * Discounts that reduce the amount product tax is charged on. A coupon
-     * counts only when its module calculates tax in Standard mode.
+     * Tax removed by discounts. A group discount uses the order's blended rate
+     * only when its module is in Standard mode. A coupon uses the tax rate of
+     * the products it actually covers, so a coupon restricted to nontaxable
+     * products removes no tax.
+     *
+     * @param list<array<string, mixed>> $products
      */
-    private function discountAdjustment(int $ordersId): float
+    private function discountTaxAdjustment(int $ordersId, array $products, float $productTax, float $subtotal): float
     {
-        global $db;
+        if (!function_exists('zen_calculate_tax')) {
+            return 0.0;
+        }
+        $adjustment = 0.0;
+        $groupMode = defined('MODULE_ORDER_TOTAL_GROUP_PRICING_CALC_TAX')
+            ? (string) MODULE_ORDER_TOTAL_GROUP_PRICING_CALC_TAX
+            : 'Standard';
+        if ($groupMode === 'Standard' && $subtotal > 0.0) {
+            $adjustment += zen_calculate_tax(
+                $this->orderTotalClassSum($ordersId, ['ot_group_pricing']),
+                ($productTax / $subtotal) * 100
+            );
+        }
         $couponMode = defined('MODULE_ORDER_TOTAL_COUPON_CALC_TAX')
             ? (string) MODULE_ORDER_TOTAL_COUPON_CALC_TAX
             : 'Standard';
-        $classes = ["'ot_group_pricing'"];
         if ($couponMode === 'Standard') {
-            $classes[] = "'ot_coupon'";
+            $coupon = abs($this->orderTotalClassSum($ordersId, ['ot_coupon']));
+            $eligible = $this->couponEligibleBase($ordersId, $products);
+            if ($coupon > 0.0 && $eligible['amount'] > 0.0) {
+                $adjustment -= zen_calculate_tax(
+                    min($coupon, $eligible['amount']),
+                    ($eligible['tax'] / $eligible['amount']) * 100
+                );
+            }
         }
+        return $adjustment;
+    }
+
+    /**
+     * Amount and tax of the products a coupon covers. A coupon with no product
+     * or category restriction covers the whole order.
+     *
+     * @param list<array<string, mixed>> $products
+     * @return array{amount: float, tax: float}
+     */
+    private function couponEligibleBase(int $ordersId, array $products): array
+    {
+        global $db;
+        $base = ['amount' => 0.0, 'tax' => 0.0];
+        foreach ($products as $product) {
+            $line = ((float) ($product['final_price'] ?? 0) * (float) ($product['qty'] ?? 0))
+                + (float) ($product['onetime_charges'] ?? 0);
+            $base['amount'] += $line;
+            if (function_exists('zen_calculate_tax')) {
+                $base['tax'] += zen_calculate_tax($line, (float) ($product['tax'] ?? 0));
+            }
+        }
+        if (!defined('TABLE_COUPON_RESTRICT')) {
+            return $base;
+        }
+        $order = $db->Execute(
+            'SELECT coupon_code FROM ' . TABLE_ORDERS . ' WHERE orders_id = ' . (int) $ordersId . ' LIMIT 1'
+        );
+        if ($order->EOF || !defined('TABLE_COUPONS')) {
+            return $base;
+        }
+        $code = $db->prepareInput((string) $order->fields['coupon_code']);
+        $coupon = $db->Execute(
+            "SELECT coupon_id FROM " . TABLE_COUPONS . " WHERE coupon_code = '{$code}' LIMIT 1"
+        );
+        if ($coupon->EOF) {
+            return $base;
+        }
+        $restrictions = $db->Execute(
+            'SELECT product_id, category_id, coupon_restrict
+               FROM ' . TABLE_COUPON_RESTRICT . '
+              WHERE coupon_id = ' . (int) $coupon->fields['coupon_id']
+        );
+        if ($restrictions->EOF) {
+            return $base;
+        }
+        $allowedProducts = [];
+        $deniedProducts = [];
+        $allowedCategories = [];
+        $deniedCategories = [];
+        while (!$restrictions->EOF) {
+            $restricted = (string) $restrictions->fields['coupon_restrict'] !== 'N';
+            $productId = (int) $restrictions->fields['product_id'];
+            $categoryId = (int) $restrictions->fields['category_id'];
+            if ($productId > 0) {
+                if ($restricted) {
+                    $deniedProducts[$productId] = true;
+                } else {
+                    $allowedProducts[$productId] = true;
+                }
+            }
+            if ($categoryId > 0) {
+                if ($restricted) {
+                    $deniedCategories[$categoryId] = true;
+                } else {
+                    $allowedCategories[$categoryId] = true;
+                }
+            }
+            $restrictions->MoveNext();
+        }
+        $eligible = ['amount' => 0.0, 'tax' => 0.0];
+        foreach ($products as $product) {
+            $productId = (int) ($product['id'] ?? $product['products_id'] ?? 0);
+            $allowed = $allowedProducts === [] && $allowedCategories === [];
+            if (isset($allowedProducts[$productId]) || $this->productInCategories($productId, array_keys($allowedCategories))) {
+                $allowed = true;
+            }
+            if (isset($deniedProducts[$productId]) || $this->productInCategories($productId, array_keys($deniedCategories))) {
+                $allowed = false;
+            }
+            if (!$allowed) {
+                continue;
+            }
+            $line = ((float) ($product['final_price'] ?? 0) * (float) ($product['qty'] ?? 0))
+                + (float) ($product['onetime_charges'] ?? 0);
+            $eligible['amount'] += $line;
+            if (function_exists('zen_calculate_tax')) {
+                $eligible['tax'] += zen_calculate_tax($line, (float) ($product['tax'] ?? 0));
+            }
+        }
+        return $eligible;
+    }
+
+    /** @param list<int> $categoryIds */
+    private function productInCategories(int $productsId, array $categoryIds): bool
+    {
+        global $db;
+        if ($productsId <= 0 || $categoryIds === [] || !defined('TABLE_PRODUCTS_TO_CATEGORIES')) {
+            return false;
+        }
+        $ids = implode(',', array_map('intval', $categoryIds));
+        $row = $db->Execute(
+            'SELECT products_id FROM ' . TABLE_PRODUCTS_TO_CATEGORIES . '
+              WHERE products_id = ' . (int) $productsId . " AND categories_id IN ({$ids}) LIMIT 1"
+        );
+        return !$row->EOF;
+    }
+
+    /** @param list<string> $classes */
+    private function orderTotalClassSum(int $ordersId, array $classes): float
+    {
+        global $db;
+        $quoted = array_map(static fn(string $class): string => "'" . $class . "'", $classes);
         $rows = $db->Execute(
             'SELECT value FROM ' . TABLE_ORDERS_TOTAL . '
-              WHERE orders_id = ' . (int) $ordersId . ' AND class IN (' . implode(', ', $classes) . ')'
+              WHERE orders_id = ' . (int) $ordersId . ' AND class IN (' . implode(', ', $quoted) . ')'
         );
         $net = 0.0;
         while (!$rows->EOF) {
