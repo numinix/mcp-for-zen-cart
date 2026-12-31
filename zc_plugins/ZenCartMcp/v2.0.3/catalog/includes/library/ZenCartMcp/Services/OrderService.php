@@ -622,10 +622,6 @@ final class OrderService
             $adjustmentRows->MoveNext();
         }
         $total = $subtotal + $shipping + $tax + $adjustments;
-        if (abs($total - (float) $existingOrder->fields['order_total']) < 0.005) {
-            return $this->getOrder($ordersId)['totals'];
-        }
-
         $currency = (string) ($existingOrder->fields['currency'] ?? '');
         $currencyValue = (float) ($existingOrder->fields['currency_value'] ?? 1);
         $db->Execute('START TRANSACTION');
@@ -663,12 +659,13 @@ final class OrderService
         float $currencyValue
     ): void {
         global $db;
-        $row = $db->Execute(
+        $rows = $db->Execute(
             'SELECT orders_total_id, title, sort_order FROM ' . TABLE_ORDERS_TOTAL . "
-              WHERE orders_id = {$ordersId} AND class = '" . $db->prepareInput($class) . "' LIMIT 1"
+              WHERE orders_id = {$ordersId} AND class = '" . $db->prepareInput($class) . "'
+              ORDER BY orders_total_id"
         );
         $formatted = $GLOBALS['currencies']->format($value, true, $currency, $currencyValue);
-        if ($row->EOF) {
+        if ($rows->EOF) {
             $db->Execute(
                 'INSERT INTO ' . TABLE_ORDERS_TOTAL . '
                     (orders_id, title, text, value, class, sort_order)
@@ -683,11 +680,20 @@ final class OrderService
             );
             return;
         }
+        $keepId = (int) $rows->fields['orders_total_id'];
+        $rows->MoveNext();
+        while (!$rows->EOF) {
+            $db->Execute(
+                'DELETE FROM ' . TABLE_ORDERS_TOTAL . '
+                  WHERE orders_total_id = ' . (int) $rows->fields['orders_total_id']
+            );
+            $rows->MoveNext();
+        }
         $db->Execute(
             'UPDATE ' . TABLE_ORDERS_TOTAL . '
                 SET text = \'' . $db->prepareInput($formatted) . '\',
                     value = \'' . $db->prepareInput((string) $value) . '\'
-              WHERE orders_total_id = ' . (int) $row->fields['orders_total_id']
+              WHERE orders_total_id = ' . (int) $keepId
         );
     }
 

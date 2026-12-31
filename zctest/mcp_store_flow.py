@@ -172,7 +172,7 @@ with sync_playwright() as p:
 
     # Tools with real answers.
     order = result(call(tokens["operator"], "order.get", {"orders_id": 700001}))
-    check(str(order.get("order", {}).get("customers_id")) == "700001" and [p["products_name"] for p in order.get("products", [])] == ["zctest product one"] and len(order.get("totals", [])) == 8, "operator: order.get returns the order", order)
+    check(str(order.get("order", {}).get("customers_id")) == "700001" and [p["products_name"] for p in order.get("products", [])] == ["zctest product one"] and len(order.get("totals", [])) == 9, "operator: order.get returns the order", order)
     check(order.get("edit_orders_available") is True, "operator: order.get discovers an extension-registered Edit Orders entry point in the renamed admin directory", order)
     check(result(call(tokens["operator"], "order.get", {"orders_id": 799999})).get("error") == "order_not_found", "operator: an unknown order is not found")
     found_orders = result(call(tokens["operator"], "order.search", {"email": "zctest-mcp-two@example.com"})).get("orders", [])
@@ -246,6 +246,8 @@ with sync_playwright() as p:
     recalculated = result(call(tokens["admin"], "order.totals.recalculate", {"orders_id": 700001})).get("totals", [])
     total_rows = [row for row in recalculated if row.get("class") == "ot_total"]
     check(len(total_rows) == 1 and abs(float(total_rows[0]["value"]) - 12.0) < 0.001, "recalculate subtracts coupon rows, adds fee rows and preserves recorded shipping tax", recalculated)
+    tax_rows = [row for row in recalculated if row.get("class") == "ot_tax"]
+    check(len(tax_rows) == 1 and abs(float(tax_rows[0]["value"]) - 2.0) < 0.001 and len(recalculated) == 8, "recalculate consolidates duplicate tax rows", recalculated)
     recalculated_again = result(call(tokens["admin"], "order.totals.recalculate", {"orders_id": 700001})).get("totals", [])
     total_rows = [row for row in recalculated_again if row.get("class") == "ot_total"]
     check(len(total_rows) == 1 and abs(float(total_rows[0]["value"]) - 12.0) < 0.001, "recalculate is stable on an already-correct total", recalculated_again)
