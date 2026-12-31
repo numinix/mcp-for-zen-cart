@@ -271,15 +271,12 @@ final class OrderService
             $statusId,
             $notifyFlag
         );
-        $sent = false;
-        if ($notify) {
-            $row = $db->Execute(
-                'SELECT customer_notified FROM ' . TABLE_ORDERS_STATUS_HISTORY . '
-                  WHERE orders_status_history_id = ' . (int) $historyId . ' LIMIT 1'
-            );
-            $sent = !$row->EOF && (int) $row->fields['customer_notified'] > 0;
-        }
-        return ['customer_notified' => $sent ? 1 : $notifyFlag, 'notification_sent' => $sent];
+        // zen_update_orders_history stores the requested flag and ignores the
+        // mail result, so the history row cannot prove the email was delivered.
+        return [
+            'customer_notified' => $notifyFlag,
+            'notification_requested' => $notify,
+        ];
     }
 
     private function sendOrderStatusEmail(
@@ -678,9 +675,9 @@ final class OrderService
                 $productTax += zen_calculate_tax($lineSubtotal, (float) ($p['tax'] ?? 0));
             }
         }
-        // A coupon or group discount reduces the amount tax is charged on.
-        // A low-order fee is taxed only when its own tax class says so, never
-        // at the products' average rate.
+        // A coupon reduces the tax base only when the coupon module is set to
+        // Standard. Credit Note and None leave the recorded tax alone. A
+        // low-order fee is taxed from its own tax class, never the products' rate.
         if ($subtotal > 0.0 && function_exists('zen_calculate_tax')) {
             $productTax += zen_calculate_tax(
                 $this->discountAdjustment($ordersId),
@@ -1019,13 +1016,23 @@ final class OrderService
      * amounts instead; negative values are already signed and are passed
      * through unchanged.
      */
-    /** Coupons and group discounts reduce the amount product tax is charged on. */
+    /**
+     * Discounts that reduce the amount product tax is charged on. A coupon
+     * counts only when its module calculates tax in Standard mode.
+     */
     private function discountAdjustment(int $ordersId): float
     {
         global $db;
+        $couponMode = defined('MODULE_ORDER_TOTAL_COUPON_CALC_TAX')
+            ? (string) MODULE_ORDER_TOTAL_COUPON_CALC_TAX
+            : 'Standard';
+        $classes = ["'ot_group_pricing'"];
+        if ($couponMode === 'Standard') {
+            $classes[] = "'ot_coupon'";
+        }
         $rows = $db->Execute(
             'SELECT value FROM ' . TABLE_ORDERS_TOTAL . '
-              WHERE orders_id = ' . (int) $ordersId . " AND class IN ('ot_coupon', 'ot_group_pricing')"
+              WHERE orders_id = ' . (int) $ordersId . ' AND class IN (' . implode(', ', $classes) . ')'
         );
         $net = 0.0;
         while (!$rows->EOF) {
