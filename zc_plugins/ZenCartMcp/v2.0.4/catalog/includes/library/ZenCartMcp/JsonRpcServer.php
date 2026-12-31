@@ -10,7 +10,7 @@ final class JsonRpcServer
 {
     public const PROTOCOL_VERSION = '2024-11-05';
     public const SERVER_NAME = 'zen-cart-mcp';
-    public const SERVER_VERSION = '2.0.3';
+    public const SERVER_VERSION = '2.0.4';
 
     public function __construct(
         private readonly ToolRegistry $registry,
@@ -86,7 +86,10 @@ final class JsonRpcServer
     /** @param array<string, mixed> $params */
     private function handleToolsCall(mixed $id, array $params, ToolContext $ctx, bool $isNotification): ?array
     {
-        $name = isset($params['name']) ? (string) $params['name'] : '';
+        if (isset($params['name']) && !is_string($params['name'])) {
+            return $isNotification ? null : $this->error($id, -32602, 'invalid_params', ['reason' => 'name_must_be_string']);
+        }
+        $name = isset($params['name']) ? $params['name'] : '';
         if (isset($params['arguments']) && !is_array($params['arguments'])) {
             return $isNotification ? null : $this->error($id, -32602, 'invalid_params', ['reason' => 'arguments_must_be_object']);
         }

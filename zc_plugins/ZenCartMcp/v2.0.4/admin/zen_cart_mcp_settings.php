@@ -17,11 +17,19 @@ use ZenCartMcp\SnippetBuilder;
 use ZenCartMcp\TokenStore;
 use ZenCartMcp\WellKnownWriter;
 
+function _zen_cart_mcp_posted_string(string $key): string
+{
+    $value = $_POST[$key] ?? '';
+    return is_string($value) ? $value : '';
+}
+
 function _zen_cart_mcp_csrf_ok(): bool
 {
-    return !empty($_POST['securityToken'])
+    $posted = _zen_cart_mcp_posted_string('securityToken');
+    return $posted !== ''
         && isset($_SESSION['securityToken'])
-        && hash_equals($_SESSION['securityToken'], $_POST['securityToken']);
+        && is_string($_SESSION['securityToken'])
+        && hash_equals($_SESSION['securityToken'], $posted);
 }
 
 function _zen_cart_mcp_config_value(string $key, string $default): string
@@ -39,7 +47,7 @@ function _zen_cart_mcp_config_value(string $key, string $default): string
 $messages = [];
 $errors = [];
 $mintedToken = null;
-$action = $_POST['zen_cart_mcp_action'] ?? '';
+$action = _zen_cart_mcp_posted_string('zen_cart_mcp_action');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && _zen_cart_mcp_csrf_ok()) {
     if ($action === 'save_settings') {
@@ -49,8 +57,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && _zen_cart_mcp_csrf_ok()) {
         $db->Execute("UPDATE " . TABLE_CONFIGURATION . " SET configuration_value = '" . $db->prepareInput($enabledValue) . "' WHERE configuration_key = 'ZEN_CART_MCP_ENABLED'");
         $db->Execute("UPDATE " . TABLE_CONFIGURATION . " SET configuration_value = '" . $db->prepareInput($publicValue) . "' WHERE configuration_key = 'ZEN_CART_MCP_PUBLIC_ENABLED'");
         $db->Execute("UPDATE " . TABLE_CONFIGURATION . " SET configuration_value = '" . $db->prepareInput($dryRunValue) . "' WHERE configuration_key = 'ZEN_CART_MCP_DRY_RUN'");
-        $nonEditable = preg_replace('/[^0-9,\s]/', '', (string) ($_POST['non_editable_order_status_ids'] ?? ''));
-        $creditClasses = preg_replace('/[^A-Za-z0-9_,\s]/', '', (string) ($_POST['credit_order_total_classes'] ?? ''));
+        $nonEditable = preg_replace('/[^0-9,\s]/', '', _zen_cart_mcp_posted_string('non_editable_order_status_ids'));
+        $creditClasses = preg_replace('/[^A-Za-z0-9_,\s]/', '', _zen_cart_mcp_posted_string('credit_order_total_classes'));
         $db->Execute("UPDATE " . TABLE_CONFIGURATION . " SET configuration_value = '" . $db->prepareInput($nonEditable) . "' WHERE configuration_key = 'ZEN_CART_MCP_NON_EDITABLE_ORDER_STATUS_IDS'");
         $db->Execute("UPDATE " . TABLE_CONFIGURATION . " SET configuration_value = '" . $db->prepareInput($creditClasses) . "' WHERE configuration_key = 'ZEN_CART_MCP_CREDIT_ORDER_TOTAL_CLASSES'");
         if (function_exists('zen_cart_mcp_refresh_discovery')) {
@@ -61,8 +69,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && _zen_cart_mcp_csrf_ok()) {
         $store = new TokenStore($db);
         try {
             $minted = $store->mint(
-                (string) ($_POST['scope'] ?? TokenStore::SCOPE_OPERATOR),
-                trim((string) ($_POST['label'] ?? '')) ?: null,
+                _zen_cart_mcp_posted_string('scope') !== '' ? _zen_cart_mcp_posted_string('scope') : TokenStore::SCOPE_OPERATOR,
+                trim(_zen_cart_mcp_posted_string('label')) ?: null,
                 $_SESSION['admin_id'] ?? null
             );
             $mintedToken = $minted['raw_token'];

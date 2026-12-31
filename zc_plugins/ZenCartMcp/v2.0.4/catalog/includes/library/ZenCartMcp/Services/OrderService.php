@@ -33,8 +33,26 @@ final class OrderService
                 }
             }
         }
+        // Edit Orders 5.0.0 moved its admin page out of the store admin folder
+        // into its own plugin version folder.
+        if ($this->encapsulatedEditOrdersEnabled()) {
+            return true;
+        }
 
         return false;
+    }
+
+    private function encapsulatedEditOrdersEnabled(): bool
+    {
+        global $db;
+        if (!defined('TABLE_PLUGIN_CONTROL')) {
+            return false;
+        }
+        $row = $db->Execute(
+            "SELECT unique_key FROM " . TABLE_PLUGIN_CONTROL . "
+              WHERE unique_key = 'EditOrders' AND status = 1 LIMIT 1"
+        );
+        return !$row->EOF;
     }
 
     /**
@@ -212,7 +230,7 @@ final class OrderService
         );
     }
 
-    public function setStatus(int $ordersId, int $statusId, ?string $comment = null, bool $notify = false): array
+    public function setStatus(int $ordersId, int $statusId, ?string $comment = null, bool $notify = false, bool $force = false): array
     {
         global $db;
         $order = $db->Execute(
@@ -229,37 +247,41 @@ final class OrderService
         if ($status->EOF) {
             throw new ToolException('orders_status_not_found', 404);
         }
-
-        $db->Execute(
-            'UPDATE ' . TABLE_ORDERS . ' SET orders_status = ' . (int) $statusId . ', last_modified = NOW()
-              WHERE orders_id = ' . (int) $ordersId
-        );
-
-        $notified = $notify ? 0 : -1;
-        if ($notify && $this->sendOrderStatusEmail(
-            $ordersId,
-            (string) $order->fields['customers_name'],
-            (string) $order->fields['customers_email_address'],
-            (string) $order->fields['date_purchased'],
-            (int) $order->fields['orders_status'],
-            $statusId,
-            (string) $status->fields['orders_status_name'],
-            (string) $comment
-        )) {
-            $notified = 1;
+        if (!$force && in_array((int) $order->fields['orders_status'], $this->nonEditableStatusIds(), true)) {
+            throw new ToolException('order_locked', 409, ['orders_id' => $ordersId]);
         }
-        $db->Execute(
-            'INSERT INTO ' . TABLE_ORDERS_STATUS_HISTORY . '
-                (orders_id, orders_status_id, date_added, customer_notified, comments)
-             VALUES (
-                ' . (int) $ordersId . ',
-                ' . (int) $statusId . ',
-                NOW(),
-                ' . (int) $notified . ',
-                \'' . $db->prepareInput((string) $comment) . '\'
-             )'
+
+        // Core writes the history, updates the order, and sends the status
+        // email from the store's own template. Its return value is the new
+        // history row number, not whether the customer was told.
+        $historyFile = DIR_FS_CATALOG . DIR_WS_FUNCTIONS . 'functions_osh_update.php';
+        if (is_file($historyFile)) {
+            require_once $historyFile;
+        }
+        if (!function_exists('zen_update_orders_history')) {
+            throw new ToolException('order_history_unavailable', 500);
+        }
+        // Argument order is orders id, message, updated by, new status, then
+        // the notify flag. Zen Cart 2.1.0 and later share that order.
+        $notifyFlag = $notify ? 1 : -1;
+        // Core skips the email when the status is unchanged and the comment is
+        // empty. A requested notice still has to go out.
+        if ($notify && (int) $order->fields['orders_status'] === $statusId && trim((string) $comment) === '') {
+            $comment = 'Order status: ' . (string) $status->fields['orders_status_name'];
+        }
+        $historyId = zen_update_orders_history(
+            $ordersId,
+            (string) $comment,
+            'MCP for Zen Cart',
+            $statusId,
+            $notifyFlag
         );
-        return ['customer_notified' => $notified, 'notification_sent' => $notified === 1];
+        // zen_update_orders_history stores the requested flag and ignores the
+        // mail result, so the history row cannot prove the email was delivered.
+        return [
+            'customer_notified' => $notifyFlag,
+            'notification_requested' => $notify,
+        ];
     }
 
     private function sendOrderStatusEmail(
@@ -658,6 +680,12 @@ final class OrderService
                 $productTax += zen_calculate_tax($lineSubtotal, (float) ($p['tax'] ?? 0));
             }
         }
+        // A coupon reduces the tax base only when the coupon module is set to
+        // Standard. Credit Note and None leave the recorded tax alone. A
+        // low-order fee is taxed from its own tax class, never the products' rate.
+        if (function_exists('zen_calculate_tax')) {
+            $productTax += $this->discountTaxAdjustment($ordersId, $order->products, $productTax, $subtotal);
+        }
 
         $shippingRow = $db->Execute(
             'SELECT title, value FROM ' . TABLE_ORDERS_TOTAL . '
@@ -676,7 +704,13 @@ final class OrderService
         $shippingTax = $shipping > 0 && $shippingTaxRate > 0 && function_exists('zen_calculate_tax')
             ? zen_calculate_tax($shipping, $shippingTaxRate)
             : 0.0;
+        if ($this->couponType($ordersId) === 'S' && $shipping > 0.0) {
+            $coupon = abs($this->orderTotalClassSum($ordersId, ['ot_coupon']));
+            $shippingTax -= $this->includedTax(min($coupon, $shipping), $shippingTaxRate);
+        }
         $tax = $productTax + $shippingTax;
+        $feeTax = $this->lowOrderFeeTax($ordersId);
+        $tax += $feeTax;
 
         $adjustmentRows = $db->Execute(
             'SELECT class, value FROM ' . TABLE_ORDERS_TOTAL . '
@@ -690,7 +724,12 @@ final class OrderService
             );
             $adjustmentRows->MoveNext();
         }
+        // A tax-inclusive fee is stored gross. Its tax is now in $tax, so the
+        // total must use the net fee or the tax is counted twice.
         $total = $subtotal + $shipping + $tax + $adjustments;
+        if (defined('DISPLAY_PRICE_WITH_TAX') && DISPLAY_PRICE_WITH_TAX === 'true') {
+            $total -= $feeTax;
+        }
         $currency = (string) ($existingOrder->fields['currency'] ?? '');
         $currencyValue = (float) ($existingOrder->fields['currency_value'] ?? 1);
         $this->runInTransaction(function () use (
@@ -796,6 +835,12 @@ final class OrderService
     public function setShippingMethod(int $ordersId, string $module, string $title, float $cost): void
     {
         global $db;
+        if ($cost < 0) {
+            throw new ToolException('invalid_amount', 400, ['hint' => 'Shipping cost cannot be negative.']);
+        }
+        // Resolve the tax rate before any write. An unresolvable country must
+        // leave the existing shipping line untouched.
+        $taxRate = $this->shippingModuleTaxRate($ordersId, $module);
         $db->Execute(
             'DELETE FROM ' . TABLE_ORDERS_TOTAL . '
               WHERE orders_id = ' . (int) $ordersId . ' AND class = \'ot_shipping\''
@@ -817,7 +862,7 @@ final class OrderService
             'shipping_method = \'' . $db->prepareInput(rtrim($title, ' :')) . '\'',
         ];
         if ($this->columnExists(TABLE_ORDERS, 'shipping_tax_rate')) {
-            $sets[] = 'shipping_tax_rate = \'' . $db->prepareInput((string) $this->shippingModuleTaxRate($ordersId, $module)) . '\'';
+            $sets[] = 'shipping_tax_rate = \'' . $db->prepareInput((string) $taxRate) . '\'';
         }
         $db->Execute(
             'UPDATE ' . TABLE_ORDERS . '
@@ -874,11 +919,18 @@ final class OrderService
             $qty = (float) ($product['qty'] ?? 0);
             $line = ((float) ($product['final_price'] ?? 0) * $qty) + (float) ($product['onetime_charges'] ?? 0);
             $message .= $qty . ' x ' . (string) ($product['name'] ?? '') . ' = ' . $format($line) . "\n";
+            foreach ($product['attributes'] ?? [] as $attribute) {
+                $message .= '    ' . (string) ($attribute['option'] ?? '') . ': ' . (string) ($attribute['value'] ?? '') . "\n";
+            }
         }
         $message .= "\nTotals\n------\n";
         foreach ($order->totals as $total) {
             $message .= trim(strip_tags((string) ($total['title'] ?? ''))) . ' '
                 . trim(strip_tags((string) ($total['text'] ?? ''))) . "\n";
+        }
+        $comments = $this->customerOrderComments($ordersId);
+        if ($comments !== '') {
+            $message .= "\nComments\n--------\n" . $comments . "\n";
         }
         $address = static function (array $a): string {
             $country = is_array($a['country'] ?? null)
@@ -893,19 +945,46 @@ final class OrderService
         };
         $message .= "\nDelivery address\n----------------\n" . $address($order->delivery)
             . "\n\nBilling address\n---------------\n" . $address($order->billing) . "\n";
+        // Totals text carries entities such as &euro;. Decode once for the plain
+        // body, then encode that once for HTML, so an entity is never doubled.
+        $plain = html_entity_decode($message, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $result = zen_mail(
             trim(str_replace(["\r", "\n"], ' ', (string) ($order->customer['name'] ?? ''))),
             $email,
             'Order confirmation #' . $ordersId,
-            $message,
+            $plain,
             STORE_NAME,
             EMAIL_FROM,
-            ['EMAIL_MESSAGE_HTML' => nl2br(htmlspecialchars($message, ENT_QUOTES, 'UTF-8'))],
+            ['EMAIL_MESSAGE_HTML' => nl2br(htmlspecialchars($plain, ENT_QUOTES, 'UTF-8'))],
             'order'
         );
         if ($result !== '' && $result !== true) {
             throw new ToolException('send_failed', 500);
         }
+    }
+
+    /**
+     * Comments the customer was meant to see. A history row with
+     * customer_notified of -1 is a staff note and stays out of the email.
+     */
+    private function customerOrderComments(int $ordersId): string
+    {
+        global $db;
+        $rows = $db->Execute(
+            'SELECT comments, customer_notified FROM ' . TABLE_ORDERS_STATUS_HISTORY . '
+              WHERE orders_id = ' . (int) $ordersId . ' ORDER BY orders_status_history_id'
+        );
+        $comments = [];
+        while (!$rows->EOF) {
+            if ((int) $rows->fields['customer_notified'] >= 0) {
+                $text = trim((string) $rows->fields['comments']);
+                if ($text !== '') {
+                    $comments[] = $text;
+                }
+            }
+            $rows->MoveNext();
+        }
+        return implode("\n", $comments);
     }
 
     private function requireEditOrders(): void
@@ -949,6 +1028,247 @@ final class OrderService
      * amounts instead; negative values are already signed and are passed
      * through unchanged.
      */
+    /**
+     * Tax removed by discounts. A group discount uses the order's blended rate
+     * only when its module is in Standard mode. A coupon uses the tax rate of
+     * the products it actually covers, so a coupon restricted to nontaxable
+     * products removes no tax.
+     *
+     * @param list<array<string, mixed>> $products
+     */
+    private function discountTaxAdjustment(int $ordersId, array $products, float $productTax, float $subtotal): float
+    {
+        if (!function_exists('zen_calculate_tax')) {
+            return 0.0;
+        }
+        $adjustment = 0.0;
+        $groupMode = defined('MODULE_ORDER_TOTAL_GROUP_PRICING_CALC_TAX')
+            ? (string) MODULE_ORDER_TOTAL_GROUP_PRICING_CALC_TAX
+            : 'Standard';
+        if ($groupMode === 'Standard' && $subtotal > 0.0) {
+            $rate = ($productTax / $subtotal) * 100;
+            $adjustment -= $this->includedTax(abs($this->orderTotalClassSum($ordersId, ['ot_group_pricing'])), $rate);
+        }
+        $couponMode = defined('MODULE_ORDER_TOTAL_COUPON_CALC_TAX')
+            ? (string) MODULE_ORDER_TOTAL_COUPON_CALC_TAX
+            : 'Standard';
+        if ($couponMode === 'Standard' && $this->couponType($ordersId) !== 'S') {
+            $coupon = abs($this->orderTotalClassSum($ordersId, ['ot_coupon']));
+            $eligible = $this->couponEligibleBase($ordersId, $products);
+            if ($coupon > 0.0 && $eligible['amount'] > 0.0) {
+                $rate = ($eligible['tax'] / $eligible['amount']) * 100;
+                $adjustment -= $this->includedTax(min($coupon, $eligible['amount']), $rate);
+            }
+        }
+        return $adjustment;
+    }
+
+    /**
+     * Coupon type from the order's coupon code. S is free shipping and must
+     * not reduce product tax. An unknown coupon is treated as a product coupon.
+     */
+    private function couponType(int $ordersId): string
+    {
+        global $db;
+        if (!defined('TABLE_COUPONS') || !$this->columnExists(TABLE_ORDERS, 'coupon_code')) {
+            return '';
+        }
+        $order = $db->Execute(
+            'SELECT coupon_code FROM ' . TABLE_ORDERS . ' WHERE orders_id = ' . (int) $ordersId . ' LIMIT 1'
+        );
+        if ($order->EOF) {
+            return '';
+        }
+        $code = $db->prepareInput((string) $order->fields['coupon_code']);
+        if ($code === '') {
+            return '';
+        }
+        $coupon = $db->Execute(
+            "SELECT coupon_type FROM " . TABLE_COUPONS . " WHERE coupon_code = '{$code}' LIMIT 1"
+        );
+        return $coupon->EOF ? '' : (string) $coupon->fields['coupon_type'];
+    }
+
+    /**
+     * Amount and tax of the products a coupon covers. A coupon with no product
+     * or category restriction covers the whole order.
+     *
+     * @param list<array<string, mixed>> $products
+     * @return array{amount: float, tax: float}
+     */
+    private function couponEligibleBase(int $ordersId, array $products): array
+    {
+        global $db;
+        $base = ['amount' => 0.0, 'tax' => 0.0];
+        foreach ($products as $product) {
+            $line = ((float) ($product['final_price'] ?? 0) * (float) ($product['qty'] ?? 0))
+                + (float) ($product['onetime_charges'] ?? 0);
+            $base['amount'] += $line;
+            if (function_exists('zen_calculate_tax')) {
+                $base['tax'] += zen_calculate_tax($line, (float) ($product['tax'] ?? 0));
+            }
+        }
+        if (!defined('TABLE_COUPON_RESTRICT')) {
+            return $base;
+        }
+        $order = $db->Execute(
+            'SELECT coupon_code FROM ' . TABLE_ORDERS . ' WHERE orders_id = ' . (int) $ordersId . ' LIMIT 1'
+        );
+        if ($order->EOF || !defined('TABLE_COUPONS')) {
+            return $base;
+        }
+        $code = $db->prepareInput((string) $order->fields['coupon_code']);
+        $coupon = $db->Execute(
+            "SELECT coupon_id FROM " . TABLE_COUPONS . " WHERE coupon_code = '{$code}' LIMIT 1"
+        );
+        if ($coupon->EOF) {
+            return $base;
+        }
+        $restrictions = $db->Execute(
+            'SELECT product_id, category_id, coupon_restrict
+               FROM ' . TABLE_COUPON_RESTRICT . '
+              WHERE coupon_id = ' . (int) $coupon->fields['coupon_id']
+        );
+        if ($restrictions->EOF) {
+            return $base;
+        }
+        $allowedProducts = [];
+        $deniedProducts = [];
+        $allowedCategories = [];
+        $deniedCategories = [];
+        while (!$restrictions->EOF) {
+            $restricted = (string) $restrictions->fields['coupon_restrict'] !== 'N';
+            $productId = (int) $restrictions->fields['product_id'];
+            $categoryId = (int) $restrictions->fields['category_id'];
+            if ($productId > 0) {
+                if ($restricted) {
+                    $deniedProducts[$productId] = true;
+                } else {
+                    $allowedProducts[$productId] = true;
+                }
+            }
+            if ($categoryId > 0) {
+                if ($restricted) {
+                    $deniedCategories[$categoryId] = true;
+                } else {
+                    $allowedCategories[$categoryId] = true;
+                }
+            }
+            $restrictions->MoveNext();
+        }
+        $eligible = ['amount' => 0.0, 'tax' => 0.0];
+        foreach ($products as $product) {
+            $productId = (int) ($product['id'] ?? $product['products_id'] ?? 0);
+            $allowed = $allowedProducts === [] && $allowedCategories === [];
+            if (isset($allowedProducts[$productId]) || $this->productInCategories($productId, array_keys($allowedCategories))) {
+                $allowed = true;
+            }
+            if (isset($deniedProducts[$productId]) || $this->productInCategories($productId, array_keys($deniedCategories))) {
+                $allowed = false;
+            }
+            if (!$allowed) {
+                continue;
+            }
+            $line = ((float) ($product['final_price'] ?? 0) * (float) ($product['qty'] ?? 0))
+                + (float) ($product['onetime_charges'] ?? 0);
+            $eligible['amount'] += $line;
+            if (function_exists('zen_calculate_tax')) {
+                $eligible['tax'] += zen_calculate_tax($line, (float) ($product['tax'] ?? 0));
+            }
+        }
+        return $eligible;
+    }
+
+    /** @param list<int> $categoryIds */
+    private function productInCategories(int $productsId, array $categoryIds): bool
+    {
+        global $db;
+        if ($productsId <= 0 || $categoryIds === [] || !defined('TABLE_PRODUCTS_TO_CATEGORIES')) {
+            return false;
+        }
+        $row = $db->Execute(
+            'SELECT categories_id FROM ' . TABLE_PRODUCTS_TO_CATEGORIES . '
+              WHERE products_id = ' . (int) $productsId
+        );
+        while (!$row->EOF) {
+            $categoryId = (int) $row->fields['categories_id'];
+            while ($categoryId > 0) {
+                if (in_array($categoryId, $categoryIds, true)) {
+                    return true;
+                }
+                if (!defined('TABLE_CATEGORIES')) {
+                    break;
+                }
+                $parent = $db->Execute(
+                    'SELECT parent_id FROM ' . TABLE_CATEGORIES . ' WHERE categories_id = ' . (int) $categoryId . ' LIMIT 1'
+                );
+                $categoryId = $parent->EOF ? 0 : (int) $parent->fields['parent_id'];
+            }
+            $row->MoveNext();
+        }
+        return false;
+    }
+
+    /** @param list<string> $classes */
+    private function orderTotalClassSum(int $ordersId, array $classes): float
+    {
+        global $db;
+        $quoted = array_map(static fn(string $class): string => "'" . $class . "'", $classes);
+        $rows = $db->Execute(
+            'SELECT value FROM ' . TABLE_ORDERS_TOTAL . '
+              WHERE orders_id = ' . (int) $ordersId . ' AND class IN (' . implode(', ', $quoted) . ')'
+        );
+        $net = 0.0;
+        while (!$rows->EOF) {
+            $net -= abs((float) $rows->fields['value']);
+            $rows->MoveNext();
+        }
+        return $net;
+    }
+
+    /**
+     * Tax on the low-order fee, from the module's own tax class. A fee with no
+     * tax class adds nothing, so a nontaxable fee cannot inflate the tax.
+     */
+    private function lowOrderFeeTax(int $ordersId): float
+    {
+        global $db;
+        $rows = $db->Execute(
+            'SELECT value FROM ' . TABLE_ORDERS_TOTAL . '
+              WHERE orders_id = ' . (int) $ordersId . " AND class = 'ot_loworderfee'"
+        );
+        $fee = 0.0;
+        while (!$rows->EOF) {
+            $fee += abs((float) $rows->fields['value']);
+            $rows->MoveNext();
+        }
+        if ($fee <= 0.0 || !function_exists('zen_calculate_tax')) {
+            return 0.0;
+        }
+        $classId = defined('MODULE_ORDER_TOTAL_LOWORDERFEE_TAX_CLASS')
+            ? (int) MODULE_ORDER_TOTAL_LOWORDERFEE_TAX_CLASS
+            : 0;
+        if ($classId <= 0) {
+            return 0.0;
+        }
+        return $this->includedTax($fee, $this->orderTaxRate($ordersId, $classId));
+    }
+
+    /**
+     * Tax already inside a stored amount when the store shows prices with tax,
+     * or the tax to add when it shows prices without tax.
+     */
+    private function includedTax(float $amount, float $rate): float
+    {
+        if ($amount <= 0.0 || $rate <= 0.0 || !function_exists('zen_calculate_tax')) {
+            return 0.0;
+        }
+        if (defined('DISPLAY_PRICE_WITH_TAX') && DISPLAY_PRICE_WITH_TAX === 'true') {
+            return $amount - ($amount / (1 + ($rate / 100)));
+        }
+        return zen_calculate_tax($amount, $rate);
+    }
+
     private function orderTotalAdjustmentContribution(string $class, float $value): float
     {
         if ($value < 0) {

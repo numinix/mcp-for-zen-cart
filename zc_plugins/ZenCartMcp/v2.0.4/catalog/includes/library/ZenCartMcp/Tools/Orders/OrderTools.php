@@ -100,7 +100,8 @@ final class OrderStatusSetTool extends AbstractTool
             (int) $args['orders_id'],
             (int) $args['orders_status'],
             isset($args['comment']) ? (string) $args['comment'] : null,
-            !empty($args['notify_customer'])
+            !empty($args['notify_customer']),
+            !empty($args['force'])
         );
         return ['ok' => true] + $result;
     }
