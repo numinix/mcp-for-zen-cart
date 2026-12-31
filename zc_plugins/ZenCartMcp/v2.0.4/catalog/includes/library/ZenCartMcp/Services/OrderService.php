@@ -261,13 +261,15 @@ final class OrderService
         if (!function_exists('zen_update_orders_history')) {
             throw new ToolException('order_history_unavailable', 500);
         }
+        // Argument order is orders id, message, updated by, new status, then
+        // the notify flag. Zen Cart 2.1.0 and later share that order.
         $notifyFlag = $notify ? 1 : -1;
         $historyId = zen_update_orders_history(
             $ordersId,
-            $statusId,
             (string) $comment,
-            $notifyFlag,
-            'MCP for Zen Cart'
+            'MCP for Zen Cart',
+            $statusId,
+            $notifyFlag
         );
         $sent = false;
         if ($notify) {
@@ -676,12 +678,15 @@ final class OrderService
                 $productTax += zen_calculate_tax($lineSubtotal, (float) ($p['tax'] ?? 0));
             }
         }
-        // A coupon or group discount reduces the amount tax is charged on, and a
-        // taxed fee adds to it. Tax worked out on the raw line total overcharges
-        // a discounted order and drops the tax on a fee.
-        $taxableAdjustment = $this->taxableOrderAdjustment($ordersId);
-        if ($taxableAdjustment !== 0.0 && $subtotal > 0.0 && function_exists('zen_calculate_tax')) {
-            $productTax += zen_calculate_tax($taxableAdjustment, ($productTax / $subtotal) * 100);
+        // A coupon or group discount reduces the amount tax is charged on.
+        // A low-order fee is taxed only when its own tax class says so, never
+        // at the products' average rate.
+        if ($subtotal > 0.0 && function_exists('zen_calculate_tax')) {
+            $productTax += zen_calculate_tax(
+                $this->discountAdjustment($ordersId),
+                ($productTax / $subtotal) * 100
+            );
+            $productTax += $this->lowOrderFeeTax($ordersId);
         }
 
         $shippingRow = $db->Execute(
@@ -1014,25 +1019,48 @@ final class OrderService
      * amounts instead; negative values are already signed and are passed
      * through unchanged.
      */
-    /**
-     * Net of the order-total rows that change the amount tax is charged on:
-     * a coupon or group discount reduces it, a taxed fee increases it.
-     */
-    private function taxableOrderAdjustment(int $ordersId): float
+    /** Coupons and group discounts reduce the amount product tax is charged on. */
+    private function discountAdjustment(int $ordersId): float
     {
         global $db;
         $rows = $db->Execute(
-            'SELECT class, value FROM ' . TABLE_ORDERS_TOTAL . '
-              WHERE orders_id = ' . (int) $ordersId . " AND class IN ('ot_coupon', 'ot_group_pricing', 'ot_loworderfee')"
+            'SELECT value FROM ' . TABLE_ORDERS_TOTAL . '
+              WHERE orders_id = ' . (int) $ordersId . " AND class IN ('ot_coupon', 'ot_group_pricing')"
         );
         $net = 0.0;
         while (!$rows->EOF) {
-            $class = (string) $rows->fields['class'];
-            $value = (float) $rows->fields['value'];
-            $net += $class === 'ot_loworderfee' ? abs($value) : -abs($value);
+            $net -= abs((float) $rows->fields['value']);
             $rows->MoveNext();
         }
         return $net;
+    }
+
+    /**
+     * Tax on the low-order fee, from the module's own tax class. A fee with no
+     * tax class adds nothing, so a nontaxable fee cannot inflate the tax.
+     */
+    private function lowOrderFeeTax(int $ordersId): float
+    {
+        global $db;
+        $rows = $db->Execute(
+            'SELECT value FROM ' . TABLE_ORDERS_TOTAL . '
+              WHERE orders_id = ' . (int) $ordersId . " AND class = 'ot_loworderfee'"
+        );
+        $fee = 0.0;
+        while (!$rows->EOF) {
+            $fee += abs((float) $rows->fields['value']);
+            $rows->MoveNext();
+        }
+        if ($fee <= 0.0 || !function_exists('zen_calculate_tax')) {
+            return 0.0;
+        }
+        $classId = defined('MODULE_ORDER_TOTAL_LOWORDERFEE_TAX_CLASS')
+            ? (int) MODULE_ORDER_TOTAL_LOWORDERFEE_TAX_CLASS
+            : 0;
+        if ($classId <= 0) {
+            return 0.0;
+        }
+        return zen_calculate_tax($fee, $this->orderTaxRate($ordersId, $classId));
     }
 
     private function orderTotalAdjustmentContribution(string $class, float $value): float

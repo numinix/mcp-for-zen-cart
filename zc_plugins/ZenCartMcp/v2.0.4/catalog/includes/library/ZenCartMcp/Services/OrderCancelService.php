@@ -378,7 +378,7 @@ final class OrderCancelService
         $subject = 'MCP cancel/CS request #' . $requestId . ' for order #' . $ordersId;
         $body = "Order #{$ordersId}\nCS request #{$requestId}\n\n{$summary}\n";
         try {
-            zen_mail(
+            $sent = zen_mail(
                 'Store Admin',
                 $email,
                 $subject,
@@ -388,7 +388,7 @@ final class OrderCancelService
                 [],
                 'default'
             );
-            return true;
+            return $sent === '' || $sent === true;
         } catch (\Throwable $e) {
             // Never fail the cancel flow on mail errors.
             return false;
