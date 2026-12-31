@@ -29,6 +29,9 @@ final class McpHttpHandler
         if (!is_array($envelope)) {
             self::jsonResponse(400, ['error' => 'invalid_json']);
         }
+        if (array_key_exists('params', $envelope) && !is_array($envelope['params'])) {
+            self::jsonResponse(400, ['error' => 'invalid_params']);
+        }
 
         global $db;
         $rateLimiter = new RateLimiter($db);
@@ -145,11 +148,13 @@ final class McpHttpHandler
         if ($claim !== '') {
             return $claim;
         }
-        if (isset($envelope['params']['customer_identity'])) {
-            return (string) $envelope['params']['customer_identity'];
+        $params = is_array($envelope['params'] ?? null) ? $envelope['params'] : [];
+        if (array_key_exists('customer_identity', $params)) {
+            return is_string($params['customer_identity']) ? $params['customer_identity'] : '';
         }
-        if (isset($envelope['params']['arguments']['customer_identity'])) {
-            return (string) $envelope['params']['arguments']['customer_identity'];
+        $arguments = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+        if (array_key_exists('customer_identity', $arguments)) {
+            return is_string($arguments['customer_identity']) ? $arguments['customer_identity'] : '';
         }
         return null;
     }

@@ -33,8 +33,26 @@ final class OrderService
                 }
             }
         }
+        // Edit Orders 5.0.0 moved its admin page out of the store admin folder
+        // into its own plugin version folder.
+        if ($this->encapsulatedEditOrdersEnabled()) {
+            return true;
+        }
 
         return false;
+    }
+
+    private function encapsulatedEditOrdersEnabled(): bool
+    {
+        global $db;
+        if (!defined('TABLE_PLUGIN_CONTROL')) {
+            return false;
+        }
+        $row = $db->Execute(
+            "SELECT unique_key FROM " . TABLE_PLUGIN_CONTROL . "
+              WHERE unique_key = 'EditOrders' AND status = 1 LIMIT 1"
+        );
+        return !$row->EOF;
     }
 
     /**
@@ -229,37 +247,37 @@ final class OrderService
         if ($status->EOF) {
             throw new ToolException('orders_status_not_found', 404);
         }
-
-        $db->Execute(
-            'UPDATE ' . TABLE_ORDERS . ' SET orders_status = ' . (int) $statusId . ', last_modified = NOW()
-              WHERE orders_id = ' . (int) $ordersId
-        );
-
-        $notified = $notify ? 0 : -1;
-        if ($notify && $this->sendOrderStatusEmail(
-            $ordersId,
-            (string) $order->fields['customers_name'],
-            (string) $order->fields['customers_email_address'],
-            (string) $order->fields['date_purchased'],
-            (int) $order->fields['orders_status'],
-            $statusId,
-            (string) $status->fields['orders_status_name'],
-            (string) $comment
-        )) {
-            $notified = 1;
+        if (in_array((int) $order->fields['orders_status'], $this->nonEditableStatusIds(), true)) {
+            throw new ToolException('order_locked', 409, ['orders_id' => $ordersId]);
         }
-        $db->Execute(
-            'INSERT INTO ' . TABLE_ORDERS_STATUS_HISTORY . '
-                (orders_id, orders_status_id, date_added, customer_notified, comments)
-             VALUES (
-                ' . (int) $ordersId . ',
-                ' . (int) $statusId . ',
-                NOW(),
-                ' . (int) $notified . ',
-                \'' . $db->prepareInput((string) $comment) . '\'
-             )'
+
+        // Core writes the history, updates the order, and sends the status
+        // email from the store's own template. Its return value is the new
+        // history row number, not whether the customer was told.
+        $historyFile = DIR_FS_CATALOG . DIR_WS_FUNCTIONS . 'functions_osh_update.php';
+        if (is_file($historyFile)) {
+            require_once $historyFile;
+        }
+        if (!function_exists('zen_update_orders_history')) {
+            throw new ToolException('order_history_unavailable', 500);
+        }
+        $notifyFlag = $notify ? 1 : -1;
+        $historyId = zen_update_orders_history(
+            $ordersId,
+            $statusId,
+            (string) $comment,
+            $notifyFlag,
+            'MCP for Zen Cart'
         );
-        return ['customer_notified' => $notified, 'notification_sent' => $notified === 1];
+        $sent = false;
+        if ($notify) {
+            $row = $db->Execute(
+                'SELECT customer_notified FROM ' . TABLE_ORDERS_STATUS_HISTORY . '
+                  WHERE orders_status_history_id = ' . (int) $historyId . ' LIMIT 1'
+            );
+            $sent = !$row->EOF && (int) $row->fields['customer_notified'] > 0;
+        }
+        return ['customer_notified' => $sent ? 1 : $notifyFlag, 'notification_sent' => $sent];
     }
 
     private function sendOrderStatusEmail(
@@ -658,6 +676,13 @@ final class OrderService
                 $productTax += zen_calculate_tax($lineSubtotal, (float) ($p['tax'] ?? 0));
             }
         }
+        // A coupon or group discount reduces the amount tax is charged on, and a
+        // taxed fee adds to it. Tax worked out on the raw line total overcharges
+        // a discounted order and drops the tax on a fee.
+        $taxableAdjustment = $this->taxableOrderAdjustment($ordersId);
+        if ($taxableAdjustment !== 0.0 && $subtotal > 0.0 && function_exists('zen_calculate_tax')) {
+            $productTax += zen_calculate_tax($taxableAdjustment, ($productTax / $subtotal) * 100);
+        }
 
         $shippingRow = $db->Execute(
             'SELECT title, value FROM ' . TABLE_ORDERS_TOTAL . '
@@ -796,6 +821,12 @@ final class OrderService
     public function setShippingMethod(int $ordersId, string $module, string $title, float $cost): void
     {
         global $db;
+        if ($cost < 0) {
+            throw new ToolException('invalid_amount', 400, ['hint' => 'Shipping cost cannot be negative.']);
+        }
+        // Resolve the tax rate before any write. An unresolvable country must
+        // leave the existing shipping line untouched.
+        $taxRate = $this->shippingModuleTaxRate($ordersId, $module);
         $db->Execute(
             'DELETE FROM ' . TABLE_ORDERS_TOTAL . '
               WHERE orders_id = ' . (int) $ordersId . ' AND class = \'ot_shipping\''
@@ -817,7 +848,7 @@ final class OrderService
             'shipping_method = \'' . $db->prepareInput(rtrim($title, ' :')) . '\'',
         ];
         if ($this->columnExists(TABLE_ORDERS, 'shipping_tax_rate')) {
-            $sets[] = 'shipping_tax_rate = \'' . $db->prepareInput((string) $this->shippingModuleTaxRate($ordersId, $module)) . '\'';
+            $sets[] = 'shipping_tax_rate = \'' . $db->prepareInput((string) $taxRate) . '\'';
         }
         $db->Execute(
             'UPDATE ' . TABLE_ORDERS . '
@@ -874,11 +905,18 @@ final class OrderService
             $qty = (float) ($product['qty'] ?? 0);
             $line = ((float) ($product['final_price'] ?? 0) * $qty) + (float) ($product['onetime_charges'] ?? 0);
             $message .= $qty . ' x ' . (string) ($product['name'] ?? '') . ' = ' . $format($line) . "\n";
+            foreach ($product['attributes'] ?? [] as $attribute) {
+                $message .= '    ' . (string) ($attribute['option'] ?? '') . ': ' . (string) ($attribute['value'] ?? '') . "\n";
+            }
         }
         $message .= "\nTotals\n------\n";
         foreach ($order->totals as $total) {
             $message .= trim(strip_tags((string) ($total['title'] ?? ''))) . ' '
                 . trim(strip_tags((string) ($total['text'] ?? ''))) . "\n";
+        }
+        $comments = $this->customerOrderComments($ordersId);
+        if ($comments !== '') {
+            $message .= "\nComments\n--------\n" . $comments . "\n";
         }
         $address = static function (array $a): string {
             $country = is_array($a['country'] ?? null)
@@ -893,19 +931,46 @@ final class OrderService
         };
         $message .= "\nDelivery address\n----------------\n" . $address($order->delivery)
             . "\n\nBilling address\n---------------\n" . $address($order->billing) . "\n";
+        // Totals text carries entities such as &euro;. Decode once for the plain
+        // body, then encode that once for HTML, so an entity is never doubled.
+        $plain = html_entity_decode($message, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $result = zen_mail(
             trim(str_replace(["\r", "\n"], ' ', (string) ($order->customer['name'] ?? ''))),
             $email,
             'Order confirmation #' . $ordersId,
-            $message,
+            $plain,
             STORE_NAME,
             EMAIL_FROM,
-            ['EMAIL_MESSAGE_HTML' => nl2br(htmlspecialchars($message, ENT_QUOTES, 'UTF-8'))],
+            ['EMAIL_MESSAGE_HTML' => nl2br(htmlspecialchars($plain, ENT_QUOTES, 'UTF-8'))],
             'order'
         );
         if ($result !== '' && $result !== true) {
             throw new ToolException('send_failed', 500);
         }
+    }
+
+    /**
+     * Comments the customer was meant to see. A history row with
+     * customer_notified of -1 is a staff note and stays out of the email.
+     */
+    private function customerOrderComments(int $ordersId): string
+    {
+        global $db;
+        $rows = $db->Execute(
+            'SELECT comments, customer_notified FROM ' . TABLE_ORDERS_STATUS_HISTORY . '
+              WHERE orders_id = ' . (int) $ordersId . ' ORDER BY orders_status_history_id'
+        );
+        $comments = [];
+        while (!$rows->EOF) {
+            if ((int) $rows->fields['customer_notified'] >= 0) {
+                $text = trim((string) $rows->fields['comments']);
+                if ($text !== '') {
+                    $comments[] = $text;
+                }
+            }
+            $rows->MoveNext();
+        }
+        return implode("\n", $comments);
     }
 
     private function requireEditOrders(): void
@@ -949,6 +1014,27 @@ final class OrderService
      * amounts instead; negative values are already signed and are passed
      * through unchanged.
      */
+    /**
+     * Net of the order-total rows that change the amount tax is charged on:
+     * a coupon or group discount reduces it, a taxed fee increases it.
+     */
+    private function taxableOrderAdjustment(int $ordersId): float
+    {
+        global $db;
+        $rows = $db->Execute(
+            'SELECT class, value FROM ' . TABLE_ORDERS_TOTAL . '
+              WHERE orders_id = ' . (int) $ordersId . " AND class IN ('ot_coupon', 'ot_group_pricing', 'ot_loworderfee')"
+        );
+        $net = 0.0;
+        while (!$rows->EOF) {
+            $class = (string) $rows->fields['class'];
+            $value = (float) $rows->fields['value'];
+            $net += $class === 'ot_loworderfee' ? abs($value) : -abs($value);
+            $rows->MoveNext();
+        }
+        return $net;
+    }
+
     private function orderTotalAdjustmentContribution(string $class, float $value): float
     {
         if ($value < 0) {

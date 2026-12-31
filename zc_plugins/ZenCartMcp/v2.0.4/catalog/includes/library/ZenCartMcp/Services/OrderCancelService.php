@@ -265,23 +265,29 @@ final class OrderCancelService
             $orderService->addComment($ordersId, '[MCP] Cancel hold requested (no hold status ID configured).');
         }
 
+        $held = $holdId > 0;
         $queued = $cs->enqueue(
             $ordersId,
             $customersId,
             'cancel_hold',
             $customerSummary,
-            'hold_notify mode. Order placed on hold for team review.'
+            ($held
+                ? 'hold_notify mode. Order placed on hold for team review.'
+                : 'hold_notify mode. No hold status is configured, so the request was passed to the team without changing the order status.')
             . ($reason !== '' ? ' Reason: ' . $reason : ''),
-            ['mode' => 'hold_notify', 'reason' => $reason]
+            ['mode' => 'hold_notify', 'reason' => $reason, 'held' => $held]
         );
-        $this->notifyTeam($ordersId, $customerSummary, $queued['request_id']);
+        $notified = $this->notifyTeam($ordersId, $customerSummary, $queued['request_id']);
 
         return [
             'ok' => true,
             'action' => 'hold_notify',
             'request_id' => $queued['request_id'],
-            'orders_status' => $holdId > 0 ? $holdId : null,
-            'customer_summary' => 'Your order was placed on hold and our team was notified. We have not issued a refund yet.',
+            'orders_status' => $held ? $holdId : null,
+            'team_notified' => $notified,
+            'customer_summary' => $held
+                ? 'Your order was placed on hold.' . ($notified ? ' Our team was notified.' : '') . ' We have not issued a refund yet.'
+                : 'Your cancel request was passed to our team for review. Your order status was not changed, and we have not issued a refund.',
         ];
     }
 
@@ -313,14 +319,18 @@ final class OrderCancelService
             . ($reason !== '' ? ' Reason: ' . $reason : ''),
             ['mode' => 'cancel_refund_pending', 'reason' => $reason]
         );
-        $this->notifyTeam($ordersId, $customerSummary, $queued['request_id']);
+        $notified = $this->notifyTeam($ordersId, $customerSummary, $queued['request_id']);
+        $marked = $pendingId > 0;
 
         return [
             'ok' => true,
             'action' => 'refund_pending',
             'request_id' => $queued['request_id'],
-            'orders_status' => $pendingId > 0 ? $pendingId : null,
-            'customer_summary' => 'Your order is marked for refund. Our team will complete the refund; bank timing varies.',
+            'orders_status' => $marked ? $pendingId : null,
+            'team_notified' => $notified,
+            'customer_summary' => $marked
+                ? 'Your order is marked for refund. Our team will complete the refund; bank timing varies.'
+                : 'Your refund request was passed to our team. Your order status was not changed, and no refund has been issued yet.',
         ];
     }
 
@@ -359,11 +369,11 @@ final class OrderCancelService
         ];
     }
 
-    private function notifyTeam(int $ordersId, string $summary, int $requestId): void
+    private function notifyTeam(int $ordersId, string $summary, int $requestId): bool
     {
         $email = defined('ZEN_CART_MCP_CANCEL_NOTIFY_EMAIL') ? trim((string) ZEN_CART_MCP_CANCEL_NOTIFY_EMAIL) : '';
         if ($email === '' || !function_exists('zen_mail')) {
-            return;
+            return false;
         }
         $subject = 'MCP cancel/CS request #' . $requestId . ' for order #' . $ordersId;
         $body = "Order #{$ordersId}\nCS request #{$requestId}\n\n{$summary}\n";
@@ -378,8 +388,10 @@ final class OrderCancelService
                 [],
                 'default'
             );
+            return true;
         } catch (\Throwable $e) {
             // Never fail the cancel flow on mail errors.
+            return false;
         }
     }
 

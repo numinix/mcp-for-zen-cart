@@ -13,12 +13,17 @@ abstract class AbstractTool implements Tool
         return $this->isMutating() ? 'operator' : 'readonly';
     }
 
-    /** @param array<string, mixed> $properties */
+    /**
+     * An empty properties list must be an object. The official MCP client
+     * rejects "properties": [] and then discards the whole tool list.
+     *
+     * @param array<string, mixed> $properties
+     */
     protected function objectSchema(array $properties, array $required = []): array
     {
         return [
             'type' => 'object',
-            'properties' => $properties,
+            'properties' => $properties === [] ? new \stdClass() : $properties,
             'required' => $required,
         ];
     }

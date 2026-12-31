@@ -18,7 +18,7 @@ The plugin key and folder are `ZenCartMcp`. The v2.x line replaces the former **
 
 ## Install
 
-1. Copy the `ZenCartMcp` directory from the package's `zc_plugins/` directory into the store's `zc_plugins/` directory, so the store has `zc_plugins/ZenCartMcp/v2.0.3/`.
+1. Copy the `ZenCartMcp` directory from the package's `zc_plugins/` directory into the store's `zc_plugins/` directory, so the store has `zc_plugins/ZenCartMcp/v2.0.4/`.
 2. Open **Admin → Tools → Plugin Manager** and install **MCP for Zen Cart**.
 3. The installer copies `zen_cart_mcp.php`, the legacy `numinix_mcp.php` shim, and `includes/extra_configures/zen_cart_mcp_status.php` into the store. If file permissions prevent that, copy them from the plugin's `catalog/` tree manually.
 4. Open **Admin → Tools → MCP for Zen Cart Settings** and mint a token.
@@ -50,9 +50,9 @@ Zen Cart 2.0.1 note: the released Numinix MCP v1.0.18 installer fatals against a
 
 The release package carries its documentation inside the plugin tree:
 
-- [Packaged documentation](zc_plugins/ZenCartMcp/v2.0.3/docs/index.html)
-- [Extension developer guide](zc_plugins/ZenCartMcp/v2.0.3/docs/extensions.md)
-- [Example extension template](zc_plugins/ZenCartMcp/v2.0.3/docs/example-extension/)
+- [Packaged documentation](zc_plugins/ZenCartMcp/v2.0.4/docs/index.html)
+- [Extension developer guide](zc_plugins/ZenCartMcp/v2.0.4/docs/extensions.md)
+- [Example extension template](zc_plugins/ZenCartMcp/v2.0.4/docs/example-extension/)
 
 ## Testing
 
@@ -68,7 +68,9 @@ The source repository's `zctest/manifest.yaml` is the plugin's testbed contract;
 ## Support and source
 
 - Source and issue tracker: <https://github.com/numinix/mcp-for-zen-cart>
-- Community support is provided through the Zen Cart support forum thread linked from the Plugins Library listing.
+- Community support: <https://www.zen-cart.com/threads/207601>
+- A chatbot token must never reach the browser. The store's chatbot signs the shopper's identity with it on the server. A shopper who forgot their password, a guest, and a customer changing address cannot use password reset or email verification through a chatbot token.
+- `customer.password.reset` still counts against the rate limit when the store is in dry-run mode, because it sends a real email.
 
 Zen Cart is a trademark of Zen Ventures, LLC. MCP for Zen Cart is an independent plugin by Numinix and is not endorsed by Zen Ventures.
 
