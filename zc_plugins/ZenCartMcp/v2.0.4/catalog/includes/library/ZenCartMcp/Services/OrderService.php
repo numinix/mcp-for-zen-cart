@@ -264,6 +264,11 @@ final class OrderService
         // Argument order is orders id, message, updated by, new status, then
         // the notify flag. Zen Cart 2.1.0 and later share that order.
         $notifyFlag = $notify ? 1 : -1;
+        // Core skips the email when the status is unchanged and the comment is
+        // empty. A requested notice still has to go out.
+        if ($notify && (int) $order->fields['orders_status'] === $statusId && trim((string) $comment) === '') {
+            $comment = 'Order status: ' . (string) $status->fields['orders_status_name'];
+        }
         $historyId = zen_update_orders_history(
             $ordersId,
             (string) $comment,
@@ -1181,12 +1186,27 @@ final class OrderService
         if ($productsId <= 0 || $categoryIds === [] || !defined('TABLE_PRODUCTS_TO_CATEGORIES')) {
             return false;
         }
-        $ids = implode(',', array_map('intval', $categoryIds));
         $row = $db->Execute(
-            'SELECT products_id FROM ' . TABLE_PRODUCTS_TO_CATEGORIES . '
-              WHERE products_id = ' . (int) $productsId . " AND categories_id IN ({$ids}) LIMIT 1"
+            'SELECT categories_id FROM ' . TABLE_PRODUCTS_TO_CATEGORIES . '
+              WHERE products_id = ' . (int) $productsId
         );
-        return !$row->EOF;
+        while (!$row->EOF) {
+            $categoryId = (int) $row->fields['categories_id'];
+            while ($categoryId > 0) {
+                if (in_array($categoryId, $categoryIds, true)) {
+                    return true;
+                }
+                if (!defined('TABLE_CATEGORIES')) {
+                    break;
+                }
+                $parent = $db->Execute(
+                    'SELECT parent_id FROM ' . TABLE_CATEGORIES . ' WHERE categories_id = ' . (int) $categoryId . ' LIMIT 1'
+                );
+                $categoryId = $parent->EOF ? 0 : (int) $parent->fields['parent_id'];
+            }
+            $row->MoveNext();
+        }
+        return false;
     }
 
     /** @param list<string> $classes */
